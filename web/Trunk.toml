@@ -1,9 +1,12 @@
-# `trunk serve` (in web/): builds the app to WebAssembly and serves it on http://127.0.0.1:8081.
+# `trunk serve` (in web/): builds the app to WebAssembly and serves it on http://127.0.0.1:8081/app/.
+# The app always lives under /app/ (the server shows it there), so dev and release builds match.
+# Release build for the server: `trunk build --release`.
 # Calls to /api go to the API server on 8080, so the app only ever uses relative URLs —
 # exactly like in production, where both sit behind the same domain.
 [build]
 target = "index.html"
 dist = "dist"
+public_url = "/app/"
 
 [serve]
 addresses = ["127.0.0.1"]

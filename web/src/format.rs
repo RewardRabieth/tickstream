@@ -1,4 +1,4 @@
-#![allow(dead_code)] // diff() and age() are used by the panels added next
+#![allow(dead_code)] // some helpers are only used by the desktop app's copy
 //! Turning numbers into text for the screen.
 
 /// 47586.59 → "47,586.59", 1441.5 → "1,441.50", 2.31 → "2.3100", 0.00000412 → "0.000004120"

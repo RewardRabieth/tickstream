@@ -83,3 +83,56 @@ body {
 .account button, .account a { background: none; border: 1px solid var(--border); color: var(--text);
                  border-radius: 6px; padding: 4px 10px; font: inherit; cursor: pointer; text-decoration: none; }
 .account a.signup { background: var(--accent); border-color: var(--accent); color: #0b0a17; font-weight: 600; }
+
+/* ---------- order-flow panels ---------- */
+.col-right { width: 360px; flex: none; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.col-right .panel { flex: 1; }
+.bottom { height: 200px; flex: none; display: flex; gap: 8px; }
+.bottom .cvd { flex: 2; min-width: 0; }
+.bottom .spread { flex: 1; min-width: 0; }
+.panel-body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 8px 12px; gap: 6px; }
+.panel-empty { flex: 1; display: grid; place-items: center; color: var(--faint); font-size: 12px; }
+svg.lines { flex: 1; min-height: 0; width: 100%; display: block; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 11px; color: var(--muted); }
+.legend b, .spread-row b { font: 600 11px var(--mono); }
+.legend i, .spread-row i, i.ex { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; }
+.spread-row { display: grid; grid-template-columns: 1fr auto 80px; gap: 8px; align-items: baseline; font-size: 12px; color: var(--muted); }
+.spread-row small { color: var(--faint); font: 11px var(--mono); text-align: right; }
+
+.table-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.table-scroll table { width: 100%; border-collapse: collapse; font: 11.5px var(--mono); }
+.table-scroll th { position: sticky; top: 0; background: var(--panel); color: var(--faint); font: 600 10px -apple-system, sans-serif;
+                   text-transform: uppercase; letter-spacing: .04em; text-align: right; padding: 6px 8px 4px; }
+.table-scroll td { text-align: right; padding: 3px 8px; white-space: nowrap; }
+.table-scroll th:first-child, .table-scroll td:first-child { padding-left: 12px; }
+.table-scroll th:last-child, .table-scroll td:last-child { padding-right: 12px; }
+.table-scroll th:first-child, .table-scroll td:first-child { text-align: left; }
+.large td:nth-child(2) { text-align: left; font-family: -apple-system, sans-serif; color: var(--muted); }
+.large th:nth-child(2) { text-align: left; }
+.table-scroll tr:hover td { background: var(--hover); }
+
+/* ---------- smaller screens ---------- */
+@media (max-width: 1250px) {
+  .col-right { width: 330px; }
+  .col-left { width: 250px; }
+}
+@media (max-width: 960px) {
+  body { overflow: auto; }
+  .app { height: auto; min-height: 100vh; }
+  .topbar { height: auto; flex-wrap: wrap; padding: 8px 12px; gap: 8px; }
+  .topbar .spacer { display: none; }
+  .account { margin-left: auto; }
+  .main { flex-direction: column; }
+  .main > * { min-width: 0; flex: none; }
+  .app, .main { min-width: 0; width: 100%; }
+  .table-scroll { overflow-x: auto; }
+  .ohlc { flex-wrap: wrap; }
+  .col-left, .col-right { width: auto; }
+  .col-left { height: 280px; order: 2; }
+  .col-center { order: 1; }
+  .col-center .chart { height: 440px; flex: none; }
+  .bottom { flex-direction: column; height: auto; }
+  .bottom .panel { height: 190px; flex: none; }
+  .col-right { order: 3; }
+  .col-right .panel { height: 340px; flex: none; }
+}

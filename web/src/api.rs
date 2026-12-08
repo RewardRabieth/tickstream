@@ -5,7 +5,9 @@ use futures::StreamExt;
 use futures::stream::LocalBoxStream;
 use gloo_net::http::Request;
 use gloo_net::websocket::{Message, futures::WebSocket};
-use tickstream_types::{Candle, Markets, Me, ServerMessage, Spark, Timeframe};
+use tickstream_types::{
+    Candle, CvdPoint, LargeTrade, Markets, Me, ServerMessage, Spark, SpreadPoint, Timeframe,
+};
 
 /// GET a URL and turn the JSON answer into `T` (the same types the server used to write it).
 async fn get<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, String> {
@@ -20,6 +22,18 @@ async fn get<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, String> {
 /// The browser sends the session cookie automatically: same address as the page.
 pub async fn me() -> Option<Me> {
     get("/api/me").await.ok()
+}
+
+pub async fn cvd(symbol: &str) -> Result<Vec<CvdPoint>, String> {
+    get(&format!("/api/cvd?symbol={symbol}")).await
+}
+
+pub async fn spread(symbol: &str) -> Result<Vec<SpreadPoint>, String> {
+    get(&format!("/api/spread?symbol={symbol}")).await
+}
+
+pub async fn large_trades(symbol: &str) -> Result<Vec<LargeTrade>, String> {
+    get(&format!("/api/large-trades?symbol={symbol}")).await
 }
 
 pub async fn markets() -> Result<Markets, String> {

@@ -160,6 +160,8 @@ pub async fn init(pool: &PgPool) -> anyhow::Result<()> {
             trades   INTEGER     NOT NULL,
             PRIMARY KEY (exchange, symbol, ts)
         );
+        -- taker buy volume per minute (Binance only; added later, so NULL in older rows)
+        ALTER TABLE klines_1m ADD COLUMN IF NOT EXISTS buy_volume NUMERIC;
         SELECT create_hypertable('klines_1m', by_range('ts'), if_not_exists => TRUE);
 
         -- 1-minute candles, built automatically by TimescaleDB from the 1-second ones

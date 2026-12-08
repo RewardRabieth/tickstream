@@ -4,6 +4,7 @@
 mod api;
 mod chart;
 mod format;
+mod panels;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -140,6 +141,14 @@ fn App() -> impl IntoView {
                 </div>
                 <div class="col-center">
                     <Chart candles viewport timeframe title badge />
+                    <div class="bottom">
+                        <panels::CvdPanel symbol />
+                        <panels::SpreadPanel symbol markets />
+                    </div>
+                </div>
+                <div class="col-right">
+                    <panels::TapePanel candles timeframe />
+                    <panels::LargeTradesPanel symbol />
                 </div>
             </div>
         </div>

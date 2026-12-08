@@ -59,7 +59,7 @@ async fn main() -> anyhow::Result<()> {
         pool,
     };
 
-    // The web app's files, built with: cd web && trunk build --release --public-url /app/
+    // The web app's files, built with: cd web && trunk build --release
     let web_dir = std::env::var("TICKSTREAM_WEB_DIR").unwrap_or_else(|_| "web/dist".to_string());
     let web_app = ServeDir::new(&web_dir).fallback(ServeFile::new(format!("{web_dir}/index.html")));
 

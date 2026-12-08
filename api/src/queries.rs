@@ -78,15 +78,20 @@ pub async fn candles(
              ),
              history AS (
                  SELECT ts AS minute, open, high, low, close, volume,
-                        NULL::numeric AS buy_volume, trades::int8 AS trades
+                        buy_volume, trades::int8 AS trades
                  FROM klines_1m
                  WHERE exchange = $1 AND symbol = $2
                    AND ts > now() - make_interval(secs => $3 * 121)
              ),
              minutes AS (
-                 SELECT DISTINCT ON (minute) *
-                 FROM (SELECT * FROM live UNION ALL SELECT * FROM history) both_sources
-                 ORDER BY minute, volume DESC
+                 -- Each minute can come from both sources. Prefer the one that knows the
+                 -- buy volume, unless it's missing trades (5%+ less volume than the other).
+                 SELECT DISTINCT ON (minute) minute, open, high, low, close, volume, buy_volume, trades
+                 FROM (SELECT *, max(volume) OVER (PARTITION BY minute) AS best_volume
+                       FROM (SELECT * FROM live UNION ALL SELECT * FROM history) both_sources) s
+                 ORDER BY minute,
+                          (buy_volume IS NOT NULL AND volume >= 0.95 * best_volume) DESC,
+                          volume DESC
              )
              SELECT time_bucket(make_interval(secs => $3), minute) AS ts,
                     first(open, minute)::float8 AS open, max(high)::float8 AS high,

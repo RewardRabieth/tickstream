@@ -12,6 +12,9 @@ use sqlx::{PgPool, QueryBuilder};
 
 const MINUTE_MS: i64 = 60_000;
 
+/// How far back to re-download Binance minutes that are missing the buy volume.
+const REFILL_DAYS: i64 = 7;
+
 /// One 1-minute candle from a REST API.
 #[derive(Debug, Clone)]
 pub struct Kline {
@@ -22,6 +25,8 @@ pub struct Kline {
     pub close: Decimal,
     pub volume: Decimal,
     pub trades: i32, // only Binance sends this; 0 for the others
+    /// Volume from aggressive buyers (for delta / CVD). Only Binance sends this.
+    pub buy_volume: Option<Decimal>,
 }
 
 /// Download what's missing (up to `days` back) for every exchange and symbol.
@@ -75,10 +80,26 @@ async fn sync_one(
             .bind(symbol)
             .fetch_one(pool)
             .await?;
-    let start = latest
+    let mut start = latest
         .map(|t| t.timestamp_millis())
         .unwrap_or(oldest)
         .max(oldest);
+
+    // Binance minutes saved before buy volume was stored: download the last week again once
+    if exchange == "binance" {
+        let refill_from = now - REFILL_DAYS * 24 * 60 * MINUTE_MS;
+        let missing: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT min(ts) FROM klines_1m
+             WHERE exchange = 'binance' AND symbol = $1 AND buy_volume IS NULL AND ts >= $2",
+        )
+        .bind(symbol)
+        .bind(DateTime::from_timestamp_millis(refill_from))
+        .fetch_one(pool)
+        .await?;
+        if let Some(t) = missing {
+            start = start.min(t.timestamp_millis());
+        }
+    }
 
     let klines = match exchange {
         "binance" => fetch_binance(http, symbol, start, now).await?,
@@ -125,6 +146,7 @@ async fn fetch_binance(
                 close: dec(&row[4])?,
                 volume: dec(&row[5])?,
                 trades: int(&row[8])? as i32,
+                buy_volume: Some(dec(&row[9])?), // "taker buy base asset volume"
             });
         }
         start = all.last().map(|k| k.time_ms + MINUTE_MS).unwrap_or(end + 1);
@@ -165,6 +187,7 @@ async fn fetch_bybit(
                 close: dec(&row[4])?,
                 volume: dec(&row[5])?,
                 trades: 0,
+                buy_volume: None,
             });
         }
         start = window_end + MINUTE_MS;
@@ -213,6 +236,7 @@ async fn fetch_okx(
                     close: dec(&row[4])?,
                     volume: dec(&row[5])?,
                     trades: 0,
+                    buy_volume: None,
                 });
             }
         }
@@ -235,7 +259,7 @@ async fn save(pool: &PgPool, exchange: &str, symbol: &str, klines: &[Kline]) -> 
         return Ok(());
     }
     let mut query = QueryBuilder::new(
-        "INSERT INTO klines_1m (exchange, symbol, ts, open, high, low, close, volume, trades) ",
+        "INSERT INTO klines_1m (exchange, symbol, ts, open, high, low, close, volume, trades, buy_volume) ",
     );
     query.push_values(klines, |mut row, k| {
         row.push_bind(exchange)
@@ -246,13 +270,17 @@ async fn save(pool: &PgPool, exchange: &str, symbol: &str, klines: &[Kline]) -> 
             .push_bind(k.low)
             .push_bind(k.close)
             .push_bind(k.volume)
-            .push_bind(k.trades);
+            .push_bind(k.trades)
+            .push_bind(k.buy_volume);
     });
     query.push(
         " ON CONFLICT (exchange, symbol, ts) DO UPDATE SET
             open = EXCLUDED.open, high = EXCLUDED.high, low = EXCLUDED.low,
-            close = EXCLUDED.close, volume = EXCLUDED.volume, trades = EXCLUDED.trades
-          WHERE EXCLUDED.volume > klines_1m.volume",
+            close = EXCLUDED.close, volume = EXCLUDED.volume, trades = EXCLUDED.trades,
+            buy_volume = EXCLUDED.buy_volume
+          WHERE EXCLUDED.volume > klines_1m.volume
+             OR (klines_1m.buy_volume IS NULL AND EXCLUDED.buy_volume IS NOT NULL
+                 AND EXCLUDED.volume >= klines_1m.volume)",
     );
     query.build().execute(pool).await?;
     Ok(())
