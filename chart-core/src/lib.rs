@@ -6,6 +6,8 @@
 
 use tickstream_types::Candle;
 
+pub mod drawings;
+
 /// Empty space (in candles) kept right of the newest candle, so it isn't glued to the axis.
 pub const RIGHT_PAD: f64 = 3.0;
 /// Never show fewer than this many candles (zoomed in all the way).

@@ -155,7 +155,7 @@ fn App() -> impl IntoView {
                 </div>
                 <div class="col-center">
                     <Show when=move || !locked.get() fallback=move || view! { <Upgrade symbol timeframe me /> }>
-                        <Chart candles viewport timeframe title badge />
+                        <Chart candles viewport timeframe title badge symbol />
                     </Show>
                     <div class="bottom">
                         <panels::CvdPanel symbol pro />

@@ -1,8 +1,12 @@
 [package]
 name = "tickstream-chart"
-description = "The math behind tickstream's charts: scales, zoom/pan, axis ticks, live updates. No drawing code, so it's easy to test and works anywhere."
+description = "The math behind tickstream's charts: scales, zoom/pan, axis ticks, live updates, drawing tools. No drawing code, so it's easy to test and works anywhere."
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
 tickstream-types = { path = "../types" }
+serde = { version = "1.0.229", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1.0.154"

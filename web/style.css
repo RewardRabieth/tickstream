@@ -66,7 +66,18 @@ body {
 .chart-head .last { font: 600 18px var(--mono); }
 .ohlc { display: flex; gap: 12px; font: 12px var(--mono); }
 .ohlc span i { font-style: normal; color: var(--faint); margin-right: 4px; }
-.chart-area { flex: 1; min-height: 0; position: relative; cursor: crosshair; }
+.chart-body { flex: 1; min-height: 0; display: flex; }
+.chart-area { flex: 1; min-width: 0; min-height: 0; position: relative; cursor: crosshair; }
+.chart-area.drawing { cursor: copy; }
+.toolbar { width: 38px; flex: none; display: flex; flex-direction: column; align-items: center; gap: 2px;
+           padding: 6px 0; border-right: 1px solid var(--border); }
+.toolbar button { all: unset; cursor: pointer; width: 28px; height: 28px; display: grid; place-items: center;
+                  border-radius: 5px; color: var(--muted); }
+.toolbar button:hover { background: var(--hover); color: var(--text); }
+.toolbar button.active { background: rgba(139,124,255,.18); color: var(--accent); }
+.toolbar .sep { width: 18px; height: 1px; background: var(--border); margin: 4px 0; }
+.toolbar .grow { flex: 1; }
+.tool-hint { color: var(--muted); background: rgba(13,17,23,.85); padding: 3px 8px; border-radius: 4px; top: 10px; bottom: auto; }
 .chart-area canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .chart-area.dragging { cursor: grabbing; }
 .hint { position: absolute; left: 12px; bottom: 28px; color: var(--faint); font-size: 11px; pointer-events: none; }
