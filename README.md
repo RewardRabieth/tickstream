@@ -94,6 +94,13 @@ cargo run -- history 30   # 30 days
 | Plans | Free (and visitors): BTC, ETH, SOL, BNB, XRP on 1m–1h, CVD and large trades 15 min delayed. Pro: everything live. Rules in `types` (`free::`), enforced by the API (403 `pro_required`) |
 | `/api/...` | the API below |
 
+## Admin tools
+
+```
+cargo run -q -p tickstream-api --example stats                        # users, data per exchange, database size
+cargo run -q -p tickstream-api --example set_password -- you@mail.com  # new password (hidden typing; --generate for a random one)
+```
+
 ## API (`api/`)
 
 Every app (web, desktop, mobile) talks to the API, never to the database.
@@ -105,7 +112,7 @@ cargo run -p tickstream-api          # http://127.0.0.1:8080
 
 | Endpoint | Answer |
 |---|---|
-| `GET /api/health` | `ok` |
+| `GET /api/health` | 200 `{"status":"ok", …}` when every exchange sent data in the last 30 s, else 503 with the problems — for uptime monitors |
 | `GET /api/markets` | collected pairs + latest numbers per exchange |
 | `GET /api/candles?exchange=binance&symbol=BTCUSDT&tf=15m` | up to 120 candles (`tf`: 1s 5s 15s 1m 5m 15m 1h) |
 | `GET /api/sparks?exchange=binance` | 3-minute price line per pair |

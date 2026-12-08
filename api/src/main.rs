@@ -6,7 +6,7 @@
 //!   GET/POST /register, /login · POST /logout          accounts (HTML forms)
 //!   GET /api/me                                        the logged-in user, or 401
 //!
-//!   GET /api/health
+//!   GET /api/health                                    200 if all exchanges send data, else 503
 //!   GET /api/markets                                   pairs + latest numbers
 //!   GET /api/candles?exchange=binance&symbol=BTCUSDT&tf=15m
 //!   GET /api/sparks?exchange=binance                   3-minute price lines
@@ -16,6 +16,7 @@
 //!   WS  /api/live?exchange=binance&symbol=BTCUSDT      new 1-second candles (both optional)
 
 mod auth;
+mod health;
 mod home;
 mod limit;
 mod live;
@@ -85,7 +86,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/logout", post(auth::logout))
         .route("/api/me", get(auth::me))
         .nest_service("/app", web_app)
-        .route("/api/health", get(|| async { "ok" }))
+        .route("/api/health", get(health::check))
         .route("/api/markets", get(markets))
         .route("/api/candles", get(candles))
         .route("/api/sparks", get(sparks))
