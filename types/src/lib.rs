@@ -7,6 +7,7 @@
 use std::fmt;
 use std::str::FromStr;
 
+pub use chrono; // so every app uses the same chrono version as these types
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 

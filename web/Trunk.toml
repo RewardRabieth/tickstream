@@ -1,0 +1,17 @@
+# `trunk serve` (in web/): builds the app to WebAssembly and serves it on http://127.0.0.1:8081.
+# Calls to /api go to the API server on 8080, so the app only ever uses relative URLs —
+# exactly like in production, where both sit behind the same domain.
+[build]
+target = "index.html"
+dist = "dist"
+
+[serve]
+addresses = ["127.0.0.1"]
+port = 8081
+
+[[proxy]]
+backend = "ws://127.0.0.1:8080/api/live"
+ws = true
+
+[[proxy]]
+backend = "http://127.0.0.1:8080/api/"

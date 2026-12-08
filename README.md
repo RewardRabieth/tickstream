@@ -75,6 +75,8 @@ cargo run -- history 30   # 30 days
 | `collector/` | reads the exchanges, writes TimescaleDB (binary `tickstream`) |
 | `api/` | HTTP + WebSocket API for the apps (binary `tickstream-api`) |
 | `types/` | data types shared by the API and every app (compiles to WebAssembly too) |
+| `chart-core/` | chart math: scales, zoom/pan, axis ticks, live merge (tested, no drawing code) |
+| `web/` | the web app: Leptos + WebAssembly, chart drawn on a canvas |
 | `gui/` | native desktop dashboard (separate, needs a newer Rust) |
 
 `cargo run` in the main folder still starts the collector.
@@ -103,6 +105,19 @@ Watch the live feed in a terminal:
 
 ```sh
 cargo run -p tickstream-api --example live -- okx BTCUSDT
+```
+
+## Web app (`web/`)
+
+The browser version, written in Rust with [Leptos](https://leptos.dev) and compiled to
+WebAssembly. The candlestick chart is drawn by hand on a canvas (wheel = zoom,
+drag = pan, double-click = back to live) and updates from the live WebSocket.
+
+```sh
+brew install trunk                         # once: builds Rust web apps
+rustup target add wasm32-unknown-unknown   # once
+cargo run -p tickstream-api                # the API must be running
+cd web && trunk serve                      # http://127.0.0.1:8081
 ```
 
 ## Desktop dashboard (`gui/`)

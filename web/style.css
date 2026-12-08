@@ -1,0 +1,73 @@
+:root {
+  --bg: #07090C; --panel: #0D1117; --header: #10151C; --border: #1B222C;
+  --hover: #151B23; --selected: #18202B;
+  --text: #E6EAF0; --muted: #8B95A5; --faint: #5A6472;
+  --accent: #8B7CFF; --up: #19C3A0; --down: #F0506E; --bybit: #F5B841; --okx: #5AA9FF;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+body {
+  background: var(--bg); color: var(--text); overflow: hidden;
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.mono { font-family: var(--mono); }
+.up { color: var(--up); } .down { color: var(--down); } .muted { color: var(--muted); } .faint { color: var(--faint); }
+
+/* ---------- layout ---------- */
+.app { display: flex; flex-direction: column; height: 100vh; }
+.main { flex: 1; min-height: 0; display: flex; gap: 8px; padding: 8px; }
+.col-left { width: 300px; flex: none; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.col-center { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+
+.panel { background: var(--panel); border: 1px solid var(--border); border-radius: 6px;
+         overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
+.panel-title { height: 28px; flex: none; display: flex; align-items: center; justify-content: space-between;
+               padding: 0 12px; background: var(--header); border-bottom: 1px solid var(--border);
+               font-size: 11px; }
+.panel-title b { color: var(--muted); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.panel-title span { color: var(--faint); }
+
+/* ---------- top bar ---------- */
+.topbar { height: 44px; flex: none; display: flex; align-items: center; gap: 16px; padding: 0 12px;
+          background: var(--panel); border-bottom: 1px solid var(--border); }
+.logo { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; }
+.logo i { width: 10px; height: 10px; border-radius: 2px; background: var(--accent); display: block; }
+.spacer { flex: 1; }
+.seg { display: flex; gap: 2px; padding: 2px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border); }
+.seg button { all: unset; cursor: pointer; padding: 3px 9px; border-radius: 4px; color: var(--muted); font-size: 12px; }
+.seg button:hover { color: var(--text); }
+.seg button.active { background: var(--selected); color: var(--text); }
+.status { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; min-width: 120px; }
+.status i { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); display: block; }
+.status.live i { background: var(--up); box-shadow: 0 0 0 3px rgba(25,195,160,.15); }
+.status.down i { background: var(--down); }
+
+/* ---------- screener ---------- */
+.screener { flex: 1; }
+.rows { flex: 1; min-height: 0; overflow-y: auto; }
+.row { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); cursor: pointer; }
+.row:hover { background: var(--hover); }
+.row.selected { background: var(--selected); }
+.row .name { width: 58px; }
+.row .name b { display: block; font-size: 13px; font-weight: 600; }
+.row .name small { color: var(--faint); font-size: 11px; }
+.row svg { width: 80px; height: 26px; flex: none; }
+.row .px { flex: 1; text-align: right; font-family: var(--mono); }
+.row .px div:first-child { font-size: 13px; }
+.row .px div:last-child { font-size: 11px; }
+
+/* ---------- chart ---------- */
+.chart { flex: 1; }
+.chart-head { display: flex; align-items: baseline; gap: 16px; padding: 8px 12px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.chart-head .pair { font-size: 16px; font-weight: 700; }
+.badge { padding: 1px 6px; border-radius: 3px; background: rgba(139,124,255,.15); color: var(--accent); font-size: 11px; }
+.chart-head .last { font: 600 18px var(--mono); }
+.ohlc { display: flex; gap: 12px; font: 12px var(--mono); }
+.ohlc span i { font-style: normal; color: var(--faint); margin-right: 4px; }
+.chart-area { flex: 1; min-height: 0; position: relative; cursor: crosshair; }
+.chart-area canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.chart-area.dragging { cursor: grabbing; }
+.hint { position: absolute; left: 12px; bottom: 28px; color: var(--faint); font-size: 11px; pointer-events: none; }
+.empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
