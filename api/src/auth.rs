@@ -11,8 +11,10 @@ use argon2::password_hash::rand_core::{OsRng, RngCore};
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use axum::Form;
 use axum::Json;
-use axum::extract::State;
-use axum::http::StatusCode;
+use std::net::SocketAddr;
+
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum_extra::extract::CookieJar;
 use axum_extra::extract::cookie::{Cookie, SameSite};
@@ -23,6 +25,7 @@ use tickstream_site::AuthPage;
 use tickstream_types::Me;
 
 use crate::AppState;
+use crate::limit::retry_message;
 
 const COOKIE: &str = "ts_session";
 const SESSION_DAYS: i64 = 30;
@@ -113,10 +116,25 @@ pub struct Credentials {
 
 pub async fn register(
     State(s): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     jar: CookieJar,
     Form(c): Form<Credentials>,
 ) -> Response {
     let email = normalize_email(&c.email);
+
+    // At most a few sign-ups per address per hour (stops bots creating accounts in bulk)
+    let ip = s.limits.client_ip(peer, &headers).to_string();
+    if let Err(wait) = s.limits.register_ip.check(&ip) {
+        return form_error(
+            AuthPage::Register,
+            StatusCode::TOO_MANY_REQUESTS,
+            &retry_message(wait),
+            &email,
+        );
+    }
+    s.limits.register_ip.hit(&ip);
+
     if let Err(problem) = check_email(&email).and(check_password(&c.password)) {
         return form_error(AuthPage::Register, StatusCode::BAD_REQUEST, problem, &email);
     }
@@ -166,10 +184,29 @@ pub async fn register(
 
 pub async fn login(
     State(s): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     jar: CookieJar,
     Form(c): Form<Credentials>,
 ) -> Response {
     let email = normalize_email(&c.email);
+
+    // Too many wrong passwords from this address, or for this account? Stop before checking.
+    let ip = s.limits.client_ip(peer, &headers).to_string();
+    let blocked = s
+        .limits
+        .login_ip
+        .check(&ip)
+        .and(s.limits.login_email.check(&email));
+    if let Err(wait) = blocked {
+        return form_error(
+            AuthPage::Login,
+            StatusCode::TOO_MANY_REQUESTS,
+            &retry_message(wait),
+            &email,
+        );
+    }
+
     let user: Option<(i64, String)> =
         sqlx::query_as("SELECT id, password_hash FROM users WHERE email = $1")
             .bind(&email)
@@ -189,13 +226,20 @@ pub async fn login(
         .unwrap_or(false);
 
     match (user_id, ok) {
-        (Some(id), true) => start_session(&s, jar, id).await,
-        _ => form_error(
-            AuthPage::Login,
-            StatusCode::UNAUTHORIZED,
-            "Wrong email or password.",
-            &email,
-        ),
+        (Some(id), true) => {
+            s.limits.login_email.reset(&email);
+            start_session(&s, jar, id).await
+        }
+        _ => {
+            s.limits.login_ip.hit(&ip);
+            s.limits.login_email.hit(&email);
+            form_error(
+                AuthPage::Login,
+                StatusCode::UNAUTHORIZED,
+                "Wrong email or password.",
+                &email,
+            )
+        }
     }
 }
 

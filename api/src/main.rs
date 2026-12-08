@@ -17,6 +17,7 @@
 
 mod auth;
 mod home;
+mod limit;
 mod live;
 mod queries;
 
@@ -41,6 +42,8 @@ struct AppState {
     feed: live::Feed,
     /// Send the session cookie over https only. On in production (TICKSTREAM_SECURE_COOKIES=1).
     secure_cookies: bool,
+    /// Login / sign-up attempt limits (shared by all requests).
+    limits: std::sync::Arc<limit::Limits>,
 }
 
 #[tokio::main]
@@ -55,6 +58,10 @@ async fn main() -> anyhow::Result<()> {
     auth::init(&pool).await?;
     let state = AppState {
         secure_cookies: std::env::var("TICKSTREAM_SECURE_COOKIES").is_ok_and(|v| v == "1"),
+        // Set TICKSTREAM_TRUST_PROXY=1 only behind our own proxy (Caddy), which sets X-Forwarded-For
+        limits: std::sync::Arc::new(limit::Limits::new(
+            std::env::var("TICKSTREAM_TRUST_PROXY").is_ok_and(|v| v == "1"),
+        )),
         feed: live::start(pool.clone()),
         pool,
     };
@@ -87,7 +94,12 @@ async fn main() -> anyhow::Result<()> {
 
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     println!("tickstream API listening on http://{addr}");
-    axum::serve(listener, app).await?;
+    // with_connect_info: handlers can see the visitor's address (for the attempt limits)
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 
