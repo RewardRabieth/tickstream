@@ -25,6 +25,9 @@ services:
     environment:
       # Inside Docker, the database's address is the service name "db", not localhost
       DATABASE_URL: postgres://postgres:secret@db:5432/tickstream
+      # How many pairs to collect (top N on all three exchanges)
+      TICKSTREAM_PAIRS: ${TICKSTREAM_PAIRS:-20}
+      TICKSTREAM_LARGE_USD: ${TICKSTREAM_LARGE_USD:-50000}
     depends_on:
       db:
         condition: service_healthy # wait until the database accepts connections

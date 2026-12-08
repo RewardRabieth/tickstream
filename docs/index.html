@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tickstream — real-time crypto market data & order flow, in Rust</title>
+<meta name="description" content="tickstream collects live trades from Binance, Bybit and OKX, builds 1-second OHLCV candles and order-flow data (delta, CVD, large trades) into TimescaleDB, and shows it in a native Rust trading terminal.">
+<meta property="og:title" content="tickstream — real-time crypto market data in Rust">
+<meta property="og:description" content="Live trades from Binance, Bybit and OKX → 1-second candles, CVD and large trades in TimescaleDB → native Rust dashboard.">
+<meta property="og:image" content="dashboard.jpg">
+<style>
+  :root {
+    --bg: #07090C; --panel: #0D1117; --header: #10151C; --border: #1B222C;
+    --text: #E6EAF0; --muted: #8B95A5; --faint: #5A6472;
+    --accent: #8B7CFF; --up: #19C3A0; --down: #F0506E; --bybit: #F5B841; --okx: #5AA9FF;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: inherit; text-decoration: none; }
+  .wrap { max-width: 1160px; margin: 0 auto; padding: 0 24px; }
+  code, pre, .mono { font-family: var(--mono); }
+
+  /* nav */
+  nav { position: sticky; top: 0; z-index: 10; backdrop-filter: blur(12px);
+        background: rgba(7, 9, 12, .78); border-bottom: 1px solid var(--border); }
+  nav .wrap { display: flex; align-items: center; gap: 28px; height: 60px; }
+  .logo { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: -.01em; }
+  .logo i { width: 12px; height: 12px; border-radius: 3px; background: var(--accent); display: block; }
+  nav .links { display: flex; gap: 24px; margin-left: auto; font-size: 14px; color: var(--muted); }
+  nav .links a:hover { color: var(--text); }
+
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 11px 20px; border-radius: 8px;
+         font-size: 15px; font-weight: 600; border: 1px solid var(--border); transition: .15s; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #0b0a17; }
+  .btn.primary:hover { filter: brightness(1.1); }
+  .btn.ghost:hover { background: var(--header); }
+
+  /* hero */
+  .hero { padding: 88px 0 48px; text-align: center; position: relative; overflow: hidden; }
+  .hero::before { content: ""; position: absolute; inset: -200px 0 auto; height: 600px; z-index: -1;
+    background: radial-gradient(600px 300px at 50% 40%, rgba(139,124,255,.18), transparent 70%); }
+  .pill { display: inline-flex; gap: 8px; align-items: center; padding: 5px 12px; border-radius: 999px;
+          border: 1px solid var(--border); background: var(--panel); color: var(--muted); font-size: 13px; }
+  .pill b { width: 7px; height: 7px; border-radius: 50%; background: var(--up);
+            box-shadow: 0 0 0 4px rgba(25,195,160,.15); }
+  h1 { font-size: clamp(36px, 6vw, 62px); line-height: 1.08; letter-spacing: -.035em; margin: 22px auto 18px; max-width: 880px; }
+  h1 em { font-style: normal; background: linear-gradient(90deg, var(--accent), var(--okx));
+          -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .lead { font-size: 19px; color: var(--muted); max-width: 700px; margin: 0 auto 32px; }
+  .cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+
+  .shot { margin: 56px auto 0; border-radius: 14px; overflow: hidden; border: 1px solid var(--border);
+          box-shadow: 0 30px 80px rgba(0,0,0,.6), 0 0 0 1px rgba(139,124,255,.08); }
+  .shot img { display: block; width: 100%; height: auto; }
+
+  /* stats */
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; background: var(--border);
+           border: 1px solid var(--border); border-radius: 12px; overflow: hidden; margin: 56px 0 0; }
+  .stat { background: var(--panel); padding: 24px; }
+  .stat .n { font: 600 30px/1.1 var(--mono); letter-spacing: -.02em; }
+  .stat .l { color: var(--muted); font-size: 14px; margin-top: 6px; }
+  .note { color: var(--faint); font-size: 13px; margin-top: 10px; text-align: right; }
+
+  section { padding: 96px 0 0; }
+  .eyebrow { color: var(--accent); font: 600 13px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+  h2 { font-size: clamp(28px, 4vw, 40px); letter-spacing: -.025em; line-height: 1.15; margin: 14px 0 14px; }
+  .sub { color: var(--muted); max-width: 680px; font-size: 17px; }
+
+  /* cards */
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 40px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 24px; }
+  .card h3 { font-size: 17px; margin: 14px 0 8px; letter-spacing: -.01em; }
+  .card p { color: var(--muted); font-size: 15px; }
+  .ico { width: 36px; height: 36px; border-radius: 8px; display: grid; place-items: center;
+         background: rgba(139,124,255,.12); color: var(--accent); font: 700 16px var(--mono); }
+
+  /* order flow */
+  .split { display: grid; grid-template-columns: 1.05fr 1fr; gap: 48px; align-items: center; margin-top: 40px; }
+  .cvd { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+  .cvd .bar { display: flex; justify-content: space-between; padding: 10px 16px; background: var(--header);
+              border-bottom: 1px solid var(--border); font: 600 12px var(--mono); color: var(--muted); letter-spacing: .04em; }
+  .cvd .legend { display: flex; gap: 18px; padding: 12px 16px 0; font: 13px var(--mono); flex-wrap: wrap; }
+  .cvd .legend span::before { content: "●"; margin-right: 6px; }
+  .cvd svg { display: block; width: 100%; height: 220px; }
+  ul.checks { list-style: none; margin-top: 22px; display: grid; gap: 14px; }
+  ul.checks li { display: grid; grid-template-columns: 22px 1fr; gap: 10px; color: var(--muted); }
+  ul.checks li::before { content: "→"; color: var(--accent); font-family: var(--mono); }
+  ul.checks b { color: var(--text); font-weight: 600; }
+
+  /* architecture */
+  .arch { margin-top: 40px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 32px; overflow-x: auto; }
+  .flow { display: grid; grid-template-columns: 1fr 40px 1.2fr 40px 1fr 40px 1fr; align-items: center; min-width: 860px; }
+  .col { display: grid; gap: 10px; }
+  .node { border: 1px solid var(--border); background: var(--header); border-radius: 10px; padding: 12px 14px; font-size: 14px; }
+  .node small { display: block; color: var(--faint); font: 12px var(--mono); margin-top: 2px; }
+  .node.hl { border-color: rgba(139,124,255,.5); background: rgba(139,124,255,.08); }
+  .arrow { text-align: center; color: var(--faint); font-family: var(--mono); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; }
+
+  /* reliability table */
+  table { width: 100%; border-collapse: collapse; margin-top: 36px; font-size: 15px; }
+  th, td { text-align: left; padding: 14px 16px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--faint); font: 600 12px var(--mono); letter-spacing: .06em; text-transform: uppercase; }
+  td:first-child { color: var(--text); font-weight: 600; width: 32%; }
+  td { color: var(--muted); }
+
+  /* stack + code */
+  .tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 28px; }
+  .tag { padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel);
+         font: 13px var(--mono); color: var(--muted); }
+  pre { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 22px 24px;
+        margin-top: 28px; overflow-x: auto; font-size: 14px; line-height: 1.75; color: var(--text); }
+  pre .c { color: var(--faint); }
+  pre .p { color: var(--accent); user-select: none; }
+
+  footer { margin-top: 110px; border-top: 1px solid var(--border); padding: 32px 0 48px; color: var(--faint); font-size: 14px; }
+  footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+
+  @media (max-width: 860px) {
+    nav .links { display: none; }
+    .stats { grid-template-columns: repeat(2, 1fr); }
+    .grid { grid-template-columns: 1fr; }
+    .split { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <a class="logo" href="#"><i></i>tickstream</a>
+    <div class="links">
+      <a href="#features">Features</a>
+      <a href="#orderflow">Order flow</a>
+      <a href="#architecture">Architecture</a>
+      <a href="#reliability">Reliability</a>
+      <a href="#run">Run it</a>
+    </div>
+    <a class="btn ghost" href="https://github.com/RewardRabieth/tickstream">GitHub</a>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap">
+    <span class="pill"><b></b>Binance · Bybit · OKX — live</span>
+    <h1>Real-time crypto market data &amp; <em>order flow</em>, built in Rust</h1>
+    <p class="lead">tickstream streams every trade from three exchanges, turns them into 1-second candles,
+      buy/sell delta and large-trade alerts, stores them in TimescaleDB, and shows it all in a native trading terminal.</p>
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/RewardRabieth/tickstream">View the code →</a>
+      <a class="btn ghost" href="#run">Run it in one command</a>
+    </div>
+
+    <div class="shot">
+      <img src="dashboard.jpg" width="2000" height="1255"
+           alt="tickstream desktop dashboard: screener with sparklines, BTC/USDT 15-minute candles, CVD for three exchanges, spread versus Binance, venues table, candle tape and large trades">
+    </div>
+
+    <div class="stats">
+      <div class="stat"><div class="n">60</div><div class="l">live markets (20 pairs × 3 exchanges)</div></div>
+      <div class="stat"><div class="n">~67/s</div><div class="l">trades processed on average</div></div>
+      <div class="stat"><div class="n">1.27M</div><div class="l">1-second candles per day</div></div>
+      <div class="stat"><div class="n">18 MB</div><div class="l">collector memory, ~1.5% CPU</div></div>
+    </div>
+    <p class="note">Measured on a MacBook Air M3, December 2026.</p>
+  </div>
+</header>
+
+<section id="features">
+  <div class="wrap">
+    <div class="eyebrow">What it does</div>
+    <h2>From raw WebSocket trades to a trading terminal</h2>
+    <p class="sub">One Rust service collects, one database stores, one native app shows. Each part is small, tested and replaceable.</p>
+
+    <div class="grid">
+      <div class="card"><div class="ico">⇄</div><h3>Three exchanges, one format</h3>
+        <p>Binance, Bybit and OKX each speak their own WebSocket dialect. A Rust <code>Exchange</code> trait turns all of them into one <code>Trade</code> type.</p></div>
+      <div class="card"><div class="ico">1s</div><h3>1-second OHLCV candles</h3>
+        <p>Trades become open/high/low/close/volume per second, with duplicate detection and late-trade handling. 1m to 1h are built on the fly.</p></div>
+      <div class="card"><div class="ico">Δ</div><h3>Order flow</h3>
+        <p>Every trade keeps its aggressor side, so each candle knows its buy volume. Delta, CVD and large trades (≥ $50k) come for free.</p></div>
+      <div class="card"><div class="ico">◎</div><h3>Automatic pair discovery</h3>
+        <p>At startup it asks all three exchanges what they list and keeps the most-traded USDT pairs available on all of them, skipping stablecoins and leveraged tokens.</p></div>
+      <div class="card"><div class="ico">⏱</div><h3>TimescaleDB storage</h3>
+        <p>Hypertables, a continuous 1-minute aggregate, compression after one day and retention policies. About 2 GB at steady state.</p></div>
+      <div class="card"><div class="ico">▦</div><h3>Native Rust dashboard</h3>
+        <p>A GPU-rendered desktop terminal: screener, candles from 1s to 1h, cross-exchange spread, CVD, venues, tape and large trades.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="orderflow">
+  <div class="wrap">
+    <div class="eyebrow">Order flow</div>
+    <h2>See who is pushing — on every exchange</h2>
+    <p class="sub">A candle shows where price went. Order flow shows which side was aggressive. Comparing it across venues shows where the pressure really comes from.</p>
+
+    <div class="split">
+      <div class="cvd" aria-label="Example CVD chart for three exchanges">
+        <div class="bar"><span>CVD · BUY − SELL VOLUME</span><span>BTC/USDT · 30m</span></div>
+        <div class="legend">
+          <span style="color:var(--accent)">Binance +7.12 BTC</span>
+          <span style="color:var(--bybit)">Bybit −1.21 BTC</span>
+          <span style="color:var(--okx)">OKX −0.43 BTC</span>
+        </div>
+        <svg viewBox="0 0 600 220" preserveAspectRatio="none">
+          <g stroke="#1B222C" stroke-dasharray="3 5">
+            <line x1="0" y1="55" x2="600" y2="55"/><line x1="0" y1="110" x2="600" y2="110"/><line x1="0" y1="165" x2="600" y2="165"/>
+          </g>
+          <line x1="0" y1="150" x2="600" y2="150" stroke="#5A6472" stroke-dasharray="4 4"/>
+          <polyline fill="none" stroke="#8B7CFF" stroke-width="2.2" points="0,150 40,148 80,140 120,143 160,128 200,131 240,118 280,121 320,104 360,96 400,101 440,80 480,62 520,70 560,44 600,38"/>
+          <polyline fill="none" stroke="#F5B841" stroke-width="2" points="0,150 40,152 80,149 120,156 160,151 200,160 240,157 280,165 320,160 360,168 400,164 440,171 480,166 520,175 560,170 600,176"/>
+          <polyline fill="none" stroke="#5AA9FF" stroke-width="2" points="0,150 40,149 80,153 120,150 160,155 200,152 240,158 280,154 320,157 360,155 400,160 440,157 480,161 520,158 560,162 600,160"/>
+        </svg>
+      </div>
+      <div>
+        <ul class="checks">
+          <li><span><b>Delta per candle</b> — aggressive buy volume minus aggressive sell volume.</span></li>
+          <li><span><b>CVD</b> — the running total of delta, drawn for Binance, Bybit and OKX on one scale.</span></li>
+          <li><span><b>Large trades</b> — every single trade of $50k or more, with side and size, stored for 7 days.</span></li>
+          <li><span><b>Cross-exchange spread</b> — Bybit and OKX minus Binance, in dollars and basis points, second by second.</span></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="architecture">
+  <div class="wrap">
+    <div class="eyebrow">Architecture</div>
+    <h2>Simple pieces, clear boundaries</h2>
+    <p class="sub">Readers never wait for the database: finished candles go through a channel to a single writer that saves them in batches.</p>
+
+    <div class="arch">
+      <div class="flow">
+        <div class="col">
+          <div class="node"><span class="dot" style="background:var(--accent)"></span>Binance<small>aggTrade WS + REST</small></div>
+          <div class="node"><span class="dot" style="background:var(--bybit)"></span>Bybit<small>publicTrade WS + REST</small></div>
+          <div class="node"><span class="dot" style="background:var(--okx)"></span>OKX<small>trades WS + REST</small></div>
+        </div>
+        <div class="arrow">→</div>
+        <div class="col">
+          <div class="node hl">Collector <small>tokio · one task per exchange</small></div>
+          <div class="node">CandleBuilder ×60<small>1s OHLCV + buy volume</small></div>
+          <div class="node">History &amp; backfill<small>REST, own tasks</small></div>
+        </div>
+        <div class="arrow">→</div>
+        <div class="col">
+          <div class="node hl">Writer task<small>mpsc channel · batches/s</small></div>
+        </div>
+        <div class="arrow">→</div>
+        <div class="col">
+          <div class="node hl">TimescaleDB<small>candles_1s · klines_1m</small></div>
+          <div class="node">Dashboard<small>gpui · native Rust</small></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="reliability">
+  <div class="wrap">
+    <div class="eyebrow">Reliability</div>
+    <h2>Built for things going wrong</h2>
+    <p class="sub">Market data feeds drop, stall and repeat themselves. tickstream expects that.</p>
+    <table>
+      <thead><tr><th>Problem</th><th>What tickstream does</th></tr></thead>
+      <tbody>
+        <tr><td>Connection drops</td><td>Reconnects automatically with exponential backoff (1s → 60s), keeping in-progress candles.</td></tr>
+        <tr><td>Silent connection</td><td>Sends exchange-specific pings and treats 30s of silence as a dead connection.</td></tr>
+        <tr><td>Missed data while offline</td><td>Backfills real 1-second candles from Binance REST in a background task; downloads 7 days of 1-minute history from all three exchanges.</td></tr>
+        <tr><td>Duplicate or late trades</td><td>Skips trade IDs it has already seen and ignores trades for seconds that are already saved.</td></tr>
+        <tr><td>Slow database</td><td>A bounded channel decouples readers from the writer, so a slow insert applies backpressure instead of a dropped socket.</td></tr>
+        <tr><td>Conflicting writes</td><td>Upserts keep the most complete candle — a backfill never overwrites better live data.</td></tr>
+        <tr><td>Gaps</td><td><code>tickstream gaps</code> reports holes, <code>tickstream repair</code> fills them from the exchange.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="run">
+  <div class="wrap">
+    <div class="eyebrow">Run it</div>
+    <h2>One command to start collecting</h2>
+    <p class="sub">Docker Compose starts TimescaleDB and the collector; the tables are created on first run.</p>
+<pre><span class="p">$ </span>git clone https://github.com/RewardRabieth/tickstream && cd tickstream
+<span class="p">$ </span>docker compose up -d                <span class="c"># TimescaleDB + collector</span>
+<span class="p">$ </span>cd gui && cargo run --release       <span class="c"># the desktop dashboard</span>
+
+<span class="c"># optional</span>
+<span class="p">$ </span>TICKSTREAM_PAIRS=50 docker compose up -d   <span class="c"># collect the top 50 pairs</span>
+<span class="p">$ </span>cargo run -- history 30                  <span class="c"># 30 days of 1-minute candles</span>
+<span class="p">$ </span>cargo run -- gaps                        <span class="c"># find holes in the data</span></pre>
+
+    <div class="tags">
+      <span class="tag">Rust</span><span class="tag">tokio</span><span class="tag">tokio-tungstenite</span><span class="tag">serde</span>
+      <span class="tag">sqlx</span><span class="tag">rust_decimal</span><span class="tag">reqwest</span><span class="tag">TimescaleDB</span>
+      <span class="tag">PostgreSQL</span><span class="tag">gpui</span><span class="tag">Docker</span><span class="tag">WebSockets</span>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span><span class="logo" style="display:inline-flex"><i></i>tickstream</span> — a personal project by RewardRabieth.</span>
+    <span>~4,000 lines of Rust · 21 tests · <a href="https://github.com/RewardRabieth/tickstream" style="color:var(--muted)">source on GitHub</a></span>
+  </div>
+</footer>
+
+</body>
+</html>
