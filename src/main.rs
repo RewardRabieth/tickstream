@@ -16,12 +16,14 @@ mod gaps;
 mod history;
 mod markets;
 mod okx;
+mod writer;
 
 use binance::Binance;
 use bybit::Bybit;
 use candle::CandleBuilder;
 use exchange::Exchange;
 use okx::Okx;
+use writer::Writer;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -79,9 +81,30 @@ async fn main() -> anyhow::Result<()> {
         7,
     ));
 
-    let binance = tokio::spawn(collect(Binance, pool.clone(), http.clone(), symbols));
-    let bybit = tokio::spawn(collect(Bybit, pool.clone(), http.clone(), symbols));
-    let okx = tokio::spawn(collect(Okx, pool.clone(), http.clone(), symbols));
+    // One writer task saves the candles of all exchanges in batches
+    let writer = writer::start(pool.clone());
+
+    let binance = tokio::spawn(collect(
+        Binance,
+        pool.clone(),
+        http.clone(),
+        writer.clone(),
+        symbols,
+    ));
+    let bybit = tokio::spawn(collect(
+        Bybit,
+        pool.clone(),
+        http.clone(),
+        writer.clone(),
+        symbols,
+    ));
+    let okx = tokio::spawn(collect(
+        Okx,
+        pool.clone(),
+        http.clone(),
+        writer.clone(),
+        symbols,
+    ));
 
     // collect() never returns, so this waits forever (until ctrl-c)
     let _ = tokio::join!(binance, bybit, okx);
@@ -94,6 +117,7 @@ async fn collect<E: Exchange>(
     exchange: E,
     pool: PgPool,
     http: reqwest::Client,
+    writer: Writer,
     symbols: &'static [&'static str],
 ) {
     let name = exchange.name();
@@ -106,6 +130,7 @@ async fn collect<E: Exchange>(
             &exchange,
             &pool,
             &http,
+            &writer,
             symbols,
             &mut builders,
             &mut backoff,
@@ -126,7 +151,8 @@ async fn run_stream<E: Exchange>(
     exchange: &E,
     pool: &PgPool,
     http: &reqwest::Client,
-    symbols: &[&str],
+    writer: &Writer,
+    symbols: &'static [&'static str],
     builders: &mut HashMap<String, CandleBuilder>,
     backoff: &mut Duration,
 ) -> anyhow::Result<()> {
@@ -142,17 +168,32 @@ async fn run_stream<E: Exchange>(
     *backoff = Duration::from_secs(1); // connected fine, so reset the wait time
 
     // Fill the hole since our last saved candle with REAL data (only where the exchange offers it).
-    // Live trades wait in the connection's buffer meanwhile, so nothing is lost.
+    // In its own task, so reading live trades starts right away (if we stopped reading
+    // for a minute, the exchange would disconnect us).
     if exchange.has_1s_history() {
-        for symbol in symbols {
-            match backfill::backfill_symbol(http, pool, symbol).await {
-                Ok(n) => println!("[{name}] backfilled {n} candles for {symbol}"),
-                Err(e) => eprintln!("[{name}] backfill failed for {symbol}: {e}"),
+        let (pool, http) = (pool.clone(), http.clone());
+        tokio::spawn(async move {
+            let mut total = 0;
+            for symbol in symbols {
+                match backfill::backfill_symbol(&http, &pool, symbol).await {
+                    Ok(n) => total += n,
+                    Err(e) => eprintln!("[{name}] backfill failed for {symbol}: {e}"),
+                }
             }
-        }
+            println!(
+                "[{name}] backfill done: {total} candles for {} symbols",
+                symbols.len()
+            );
+        });
     }
 
     let mut ping_timer = tokio::time::interval(Duration::from_secs(20));
+    // Every second: finish candles whose second is over, even if no new trade came in
+    let mut flush_timer = tokio::time::interval(Duration::from_secs(1));
+    // Every minute: print a short summary instead of one line per candle
+    let minute = Duration::from_secs(60);
+    let mut stats_timer = tokio::time::interval_at(tokio::time::Instant::now() + minute, minute);
+    let (mut trades_seen, mut candles_made) = (0u64, 0u64);
 
     loop {
         // select! = wait for whichever happens FIRST: the ping timer, or the next message
@@ -161,6 +202,22 @@ async fn run_stream<E: Exchange>(
                 if let Some(ping) = exchange.ping_message() {
                     ws.send(Message::Text(ping.into())).await?;
                 }
+            }
+
+            _ = flush_timer.tick() => {
+                // Close candles that ended more than 1s ago (1s grace for trades still on their way)
+                let before = chrono::Utc::now().timestamp() - 1;
+                for (symbol, builder) in builders.iter_mut() {
+                    if let Some(candle) = builder.flush(before) {
+                        candles_made += 1;
+                        writer.send(db::CandleRow { exchange: name, symbol: symbol.clone(), candle }).await?;
+                    }
+                }
+            }
+
+            _ = stats_timer.tick() => {
+                println!("[{name}] last minute: {trades_seen} trades → {candles_made} candles");
+                (trades_seen, candles_made) = (0, 0);
             }
 
             next = timeout(Duration::from_secs(30), ws.next()) => {
@@ -180,18 +237,11 @@ async fn run_stream<E: Exchange>(
                                     .entry(trade.symbol.clone())
                                     .or_insert_with(CandleBuilder::new);
 
-                                for c in builder.push(&trade) {
-                                    match db::save_candle(pool, name, &trade.symbol, &c).await {
-                                        Ok(()) => println!(
-                                            "[{name}] saved {} second={} C={} V={} trades={}",
-                                            trade.symbol,
-                                            c.second,
-                                            c.close.normalize(),
-                                            c.volume.normalize(),
-                                            c.trades
-                                        ),
-                                        Err(e) => eprintln!("[{name}] could not save candle: {e}"),
-                                    }
+                                trades_seen += 1;
+                                if let Some(candle) = builder.push(&trade) {
+                                    candles_made += 1;
+                                    // send() only waits if the writer's queue is full
+                                    writer.send(db::CandleRow { exchange: name, symbol: trade.symbol, candle }).await?;
                                 }
                             }
                         }

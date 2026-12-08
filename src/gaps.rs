@@ -13,7 +13,11 @@ pub struct Gap {
     pub missing: i64,
 }
 
-/// Find every place in the last `hours` hours where seconds are missing.
+/// Seconds without trades are not stored, so short holes are normal (a quiet market).
+/// A hole at least this long on a liquid pair usually means we were disconnected.
+const MIN_GAP_SECS: f64 = 60.0;
+
+/// Find every hole of at least MIN_GAP_SECS in the last `hours` hours.
 pub async fn find(pool: &PgPool, hours: i32) -> anyhow::Result<Vec<Gap>> {
     // lag(ts) = "the ts of the row before this one" (per exchange + symbol, in time order).
     // If two neighbouring rows are more than 1 second apart, the seconds between them are missing.
@@ -26,10 +30,11 @@ pub async fn find(pool: &PgPool, hours: i32) -> anyhow::Result<Vec<Gap>> {
              FROM candles_1s
              WHERE ts > now() - make_interval(hours => $1)
          ) t
-         WHERE ts - prev_ts > INTERVAL '1 second'
+         WHERE ts - prev_ts >= make_interval(secs => $2)
          ORDER BY exchange, symbol, ts",
     )
     .bind(hours)
+    .bind(MIN_GAP_SECS)
     .fetch_all(pool)
     .await?;
     Ok(gaps)
@@ -40,7 +45,7 @@ pub async fn report(pool: &PgPool, hours: i32) -> anyhow::Result<()> {
     let gaps = find(pool, hours).await?;
 
     if gaps.is_empty() {
-        println!("no gaps in the last {hours}h");
+        println!("no gaps of {MIN_GAP_SECS}s or more in the last {hours}h");
         return Ok(());
     }
 

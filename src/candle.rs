@@ -26,19 +26,6 @@ impl Candle {
         }
     }
 
-    ///a candle for a second with no trades, price stays at previous close
-    pub fn empty(second: i64, prev_close: Decimal) -> Self {
-        Candle {
-            second,
-            open: prev_close,
-            close: prev_close,
-            volume: Decimal::ZERO,
-            trades: 0,
-            high: prev_close,
-            low: prev_close,
-        }
-    }
-
     pub fn update(&mut self, trade: &Trade) {
         if trade.price > self.high {
             self.high = trade.price;
@@ -54,9 +41,13 @@ impl Candle {
     }
 }
 
+/// Builds 1-second candles for ONE symbol from its trades.
+/// Seconds without trades get no candle at all (the dashboard fills them when drawing).
 pub struct CandleBuilder {
     current: Option<Candle>,
     last_id: u64,
+    /// Every second up to here is finished (sent to the database). Later trades for them are too late.
+    closed_until: i64,
 }
 
 impl CandleBuilder {
@@ -64,35 +55,48 @@ impl CandleBuilder {
         CandleBuilder {
             current: None,
             last_id: 0,
+            closed_until: i64::MIN,
         }
     }
 
-    pub fn push(&mut self, trade: &Trade) -> Vec<Candle> {
-        let mut finished = Vec::new();
-
+    /// Add one trade. Returns the previous candle if this trade starts a new second.
+    pub fn push(&mut self, trade: &Trade) -> Option<Candle> {
         if trade.id <= self.last_id {
-            return finished;
+            return None; // duplicate (seen this trade already)
         }
         self.last_id = trade.id;
 
         let second = trade.time_ms / 1000;
+        if second <= self.closed_until {
+            return None; // that second is already finished and saved
+        }
 
         match &mut self.current {
-            Some(candle) if candle.second == second => candle.update(trade),
+            Some(candle) if candle.second == second => {
+                candle.update(trade);
+                None
+            }
+            Some(candle) if second < candle.second => None, // arrived out of order: ignore
             _ => {
-                if let Some(done) = self.current.take() {
-                    let prev_close = done.close;
-                    let mut missing = done.second + 1;
-                    finished.push(done);
-                    while missing < second {
-                        finished.push(Candle::empty(missing, prev_close));
-                        missing += 1;
-                    }
+                let done = self.current.replace(Candle::new(second, trade));
+                if let Some(d) = &done {
+                    self.closed_until = d.second;
                 }
-                self.current = Some(Candle::new(second, trade))
+                done
             }
         }
-        finished
+    }
+
+    /// Finish the current candle if its second is before `before`.
+    /// Called by a 1-second timer, so a quiet pair's candle doesn't wait for its next trade.
+    pub fn flush(&mut self, before: i64) -> Option<Candle> {
+        if self.current.as_ref().is_some_and(|c| c.second < before) {
+            let done = self.current.take()?;
+            self.closed_until = done.second;
+            Some(done)
+        } else {
+            None
+        }
     }
 }
 
@@ -130,30 +134,31 @@ mod tests {
     }
 
     #[test]
-    fn empty_candle_repeats_previous_close() {
-        let c = Candle::empty(2, d("98"));
-
-        assert_eq!(c.close, d("98"));
-        assert_eq!(c.volume, Decimal::ZERO);
-        assert_eq!(c.trades, 0);
-    }
-
-    #[test]
-    fn builder_fills_gaps_and_skips_duplicates() {
+    fn builder_closes_seconds_and_skips_duplicates() {
         let mut b = CandleBuilder::new();
 
         // first trade at second 1 → nothing finished yet
-        assert!(b.push(&trade(1, 1_000, "100", "1")).is_empty());
-        // same trade again → skipped, nothing finished
-        assert!(b.push(&trade(1, 1_000, "100", "1")).is_empty());
+        assert!(b.push(&trade(1, 1_000, "100", "1")).is_none());
+        // same trade again → skipped
+        assert!(b.push(&trade(1, 1_000, "100", "1")).is_none());
 
-        // trade at second 3 → second 1 finished, second 2 filled
-        let out = b.push(&trade(2, 3_500, "101", "1"));
-        assert_eq!(out.len(), 2);
-        assert_eq!(out[0].second, 1);
-        assert_eq!(out[0].volume, d("1")); // duplicate NOT counted
-        assert_eq!(out[1].second, 2);
-        assert_eq!(out[1].trades, 0); // filler
-        assert_eq!(out[1].close, d("100")); // repeats previous close
+        // trade at second 3 → second 1 finished; NO filler for second 2
+        let done = b.push(&trade(2, 3_500, "101", "1")).unwrap();
+        assert_eq!(done.second, 1);
+        assert_eq!(done.volume, d("1")); // duplicate NOT counted
+    }
+
+    #[test]
+    fn flush_closes_quiet_candles_and_rejects_late_trades() {
+        let mut b = CandleBuilder::new();
+        b.push(&trade(1, 5_000, "100", "1"));
+
+        assert!(b.flush(5).is_none()); // second 5 is not before 5: still open
+        assert_eq!(b.flush(6).unwrap().second, 5); // now it's finished
+        assert!(b.flush(100).is_none()); // nothing open any more
+
+        // a late trade for second 5 (already saved) is ignored
+        assert!(b.push(&trade(2, 5_900, "99", "1")).is_none());
+        assert!(b.flush(100).is_none());
     }
 }

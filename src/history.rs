@@ -25,7 +25,12 @@ pub struct Kline {
 }
 
 /// Download what's missing (up to `days` back) for every exchange and symbol.
-pub async fn sync(pool: &PgPool, http: &reqwest::Client, symbols: &[&str], days: i64) -> anyhow::Result<()> {
+pub async fn sync(
+    pool: &PgPool,
+    http: &reqwest::Client,
+    symbols: &[&str],
+    days: i64,
+) -> anyhow::Result<()> {
     for exchange in ["binance", "bybit", "okx"] {
         for symbol in symbols {
             match sync_one(pool, http, exchange, symbol, days).await {
@@ -39,7 +44,12 @@ pub async fn sync(pool: &PgPool, http: &reqwest::Client, symbols: &[&str], days:
 }
 
 /// Run `sync` now, then every 10 minutes, forever. Started in the background by main.
-pub async fn sync_forever(pool: PgPool, http: reqwest::Client, symbols: &'static [&'static str], days: i64) {
+pub async fn sync_forever(
+    pool: PgPool,
+    http: reqwest::Client,
+    symbols: &'static [&'static str],
+    days: i64,
+) {
     loop {
         if let Err(e) = sync(&pool, &http, symbols, days).await {
             eprintln!("[history] {e}");
@@ -48,7 +58,13 @@ pub async fn sync_forever(pool: PgPool, http: reqwest::Client, symbols: &'static
     }
 }
 
-async fn sync_one(pool: &PgPool, http: &reqwest::Client, exchange: &str, symbol: &str, days: i64) -> anyhow::Result<usize> {
+async fn sync_one(
+    pool: &PgPool,
+    http: &reqwest::Client,
+    exchange: &str,
+    symbol: &str,
+    days: i64,
+) -> anyhow::Result<usize> {
     let now = Utc::now().timestamp_millis();
     let oldest = now - days * 24 * 60 * MINUTE_MS;
 
@@ -59,7 +75,10 @@ async fn sync_one(pool: &PgPool, http: &reqwest::Client, exchange: &str, symbol:
             .bind(symbol)
             .fetch_one(pool)
             .await?;
-    let start = latest.map(|t| t.timestamp_millis()).unwrap_or(oldest).max(oldest);
+    let start = latest
+        .map(|t| t.timestamp_millis())
+        .unwrap_or(oldest)
+        .max(oldest);
 
     let klines = match exchange {
         "binance" => fetch_binance(http, symbol, start, now).await?,
@@ -76,13 +95,24 @@ async fn sync_one(pool: &PgPool, http: &reqwest::Client, exchange: &str, symbol:
 }
 
 /// Binance: oldest first, up to 1000 per request.
-async fn fetch_binance(http: &reqwest::Client, symbol: &str, mut start: i64, end: i64) -> anyhow::Result<Vec<Kline>> {
+async fn fetch_binance(
+    http: &reqwest::Client,
+    symbol: &str,
+    mut start: i64,
+    end: i64,
+) -> anyhow::Result<Vec<Kline>> {
     let mut all = Vec::new();
     while start <= end {
         let url = format!(
             "https://api.binance.com/api/v3/klines?symbol={symbol}&interval=1m&startTime={start}&endTime={end}&limit=1000"
         );
-        let rows: Vec<Vec<Value>> = http.get(&url).send().await?.error_for_status()?.json().await?;
+        let rows: Vec<Vec<Value>> = http
+            .get(&url)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
         if rows.is_empty() {
             break;
         }
@@ -103,15 +133,29 @@ async fn fetch_binance(http: &reqwest::Client, symbol: &str, mut start: i64, end
 }
 
 /// Bybit: ask in windows of 1000 minutes; each answer comes newest first.
-async fn fetch_bybit(http: &reqwest::Client, symbol: &str, mut start: i64, end: i64) -> anyhow::Result<Vec<Kline>> {
+async fn fetch_bybit(
+    http: &reqwest::Client,
+    symbol: &str,
+    mut start: i64,
+    end: i64,
+) -> anyhow::Result<Vec<Kline>> {
     let mut all = Vec::new();
     while start <= end {
         let window_end = (start + 999 * MINUTE_MS).min(end);
         let url = format!(
             "https://api.bybit.com/v5/market/kline?category=spot&symbol={symbol}&interval=1&start={start}&end={window_end}&limit=1000"
         );
-        let body: Value = http.get(&url).send().await?.error_for_status()?.json().await?;
-        let rows = body["result"]["list"].as_array().cloned().unwrap_or_default();
+        let body: Value = http
+            .get(&url)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let rows = body["result"]["list"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         for row in &rows {
             all.push(Kline {
                 time_ms: int(&row[0])?,
@@ -131,7 +175,12 @@ async fn fetch_bybit(http: &reqwest::Client, symbol: &str, mut start: i64, end: 
 }
 
 /// OKX: walks BACKWARDS from now, 100 per request ("give me candles older than X").
-async fn fetch_okx(http: &reqwest::Client, symbol: &str, start: i64, end: i64) -> anyhow::Result<Vec<Kline>> {
+async fn fetch_okx(
+    http: &reqwest::Client,
+    symbol: &str,
+    start: i64,
+    end: i64,
+) -> anyhow::Result<Vec<Kline>> {
     let inst_id = match symbol.strip_suffix("USDT") {
         Some(base) => format!("{base}-USDT"),
         None => symbol.to_string(),
@@ -142,7 +191,13 @@ async fn fetch_okx(http: &reqwest::Client, symbol: &str, start: i64, end: i64) -
         let url = format!(
             "https://www.okx.com/api/v5/market/history-candles?instId={inst_id}&bar=1m&after={older_than}&limit=100"
         );
-        let body: Value = http.get(&url).send().await?.error_for_status()?.json().await?;
+        let body: Value = http
+            .get(&url)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
         let rows = body["data"].as_array().cloned().unwrap_or_default();
         if rows.is_empty() {
             break;
@@ -206,7 +261,9 @@ async fn save(pool: &PgPool, exchange: &str, symbol: &str, klines: &[Kline]) -> 
 /// A JSON value that is a number or a number-in-text → i64
 fn int(v: &Value) -> anyhow::Result<i64> {
     match v {
-        Value::Number(n) => n.as_i64().ok_or_else(|| anyhow::anyhow!("not an integer: {n}")),
+        Value::Number(n) => n
+            .as_i64()
+            .ok_or_else(|| anyhow::anyhow!("not an integer: {n}")),
         Value::String(s) => Ok(s.parse()?),
         other => anyhow::bail!("expected a number, got {other}"),
     }
@@ -227,8 +284,17 @@ mod tests {
 
     #[test]
     fn reads_numbers_and_text() {
-        assert_eq!(int(&serde_json::json!(1796721120000_i64)).unwrap(), 1796721120000);
-        assert_eq!(int(&serde_json::json!("1796721120000")).unwrap(), 1796721120000);
-        assert_eq!(dec(&serde_json::json!("47756.17")).unwrap().to_string(), "47756.17");
+        assert_eq!(
+            int(&serde_json::json!(1796721120000_i64)).unwrap(),
+            1796721120000
+        );
+        assert_eq!(
+            int(&serde_json::json!("1796721120000")).unwrap(),
+            1796721120000
+        );
+        assert_eq!(
+            dec(&serde_json::json!("47756.17")).unwrap().to_string(),
+            "47756.17"
+        );
     }
 }

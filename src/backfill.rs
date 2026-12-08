@@ -90,13 +90,21 @@ pub async fn backfill_range(
             break;
         }
 
-        let mut last_second = start;
-        for row in rows {
-            let candle = kline_to_candle(row);
-            last_second = candle.second;
-            db::save_candle(pool, "binance", symbol, &candle).await?;
-            saved += 1;
-        }
+        let candles: Vec<Candle> = rows.into_iter().map(kline_to_candle).collect();
+        let last_second = candles.last().map_or(end, |c| c.second);
+
+        // Seconds without trades are not stored (same as live data), then save the page at once
+        let page: Vec<db::CandleRow> = candles
+            .into_iter()
+            .filter(|c| c.trades > 0)
+            .map(|candle| db::CandleRow {
+                exchange: "binance",
+                symbol: symbol.to_string(),
+                candle,
+            })
+            .collect();
+        saved += page.len();
+        db::save_candles(pool, &page).await?;
         start = last_second + 1; // next page starts after the last candle we got
     }
     Ok(saved)

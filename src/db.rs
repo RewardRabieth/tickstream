@@ -1,42 +1,64 @@
 use chrono::{DateTime, Utc};
-use sqlx::PgPool;
+use std::collections::HashMap;
+
+use sqlx::{PgPool, QueryBuilder};
 
 use crate::candle::Candle;
 
-/// Save one candle. If that exchange + symbol + second already exists,
-/// replace it only if the new candle has MORE trades (= more complete data).
-/// So a real candle replaces a fake flat one (0 trades), but never the other way round.
-pub async fn save_candle(
-    pool: &PgPool,
-    exchange: &str,
-    symbol: &str,
-    c: &Candle,
-) -> anyhow::Result<()> {
-    // second (e.g. 1795498745) → a real timestamp (2026-11-24 10:12:25 UTC)
-    let ts = DateTime::from_timestamp(c.second, 0)
-        .ok_or_else(|| anyhow::anyhow!("invalid second: {}", c.second))?;
+/// One candle plus where it came from, ready to be saved.
+pub struct CandleRow {
+    pub exchange: &'static str,
+    pub symbol: String,
+    pub candle: Candle,
+}
 
-    sqlx::query(
-        "INSERT INTO candles_1s (exchange, symbol, ts, open, high, low, close, volume, trades)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         ON CONFLICT (exchange, symbol, ts) DO UPDATE SET
-             open = EXCLUDED.open, high = EXCLUDED.high, low = EXCLUDED.low,
-             close = EXCLUDED.close, volume = EXCLUDED.volume, trades = EXCLUDED.trades
-         WHERE EXCLUDED.trades > candles_1s.trades",
-    )
-    .bind(exchange)
-    .bind(symbol)
-    .bind(ts)
-    .bind(c.open)
-    .bind(c.high)
-    .bind(c.low)
-    .bind(c.close)
-    .bind(c.volume)
-    .bind(c.trades as i32)
-    .execute(pool)
-    .await?;
+/// Postgres allows 65,535 values per query; 9 per row → max ~7,000 rows. Stay well below.
+const ROWS_PER_QUERY: usize = 5_000;
 
-    Ok(())
+/// Save many candles with as few queries as possible (one INSERT per 5,000 rows).
+/// If exchange + symbol + second already exists, replace it only if the new candle has
+/// MORE trades (= more complete data), so a backfill never overwrites a better live candle.
+pub async fn save_candles(pool: &PgPool, rows: &[CandleRow]) -> anyhow::Result<u64> {
+    // One INSERT may not contain the same key twice ("cannot affect row a second time"),
+    // so keep only the most complete candle per key.
+    let mut best: HashMap<(&str, &str, i64), &CandleRow> = HashMap::new();
+    for r in rows {
+        best.entry((r.exchange, r.symbol.as_str(), r.candle.second))
+            .and_modify(|b| {
+                if r.candle.trades > b.candle.trades {
+                    *b = r;
+                }
+            })
+            .or_insert(r);
+    }
+    let unique: Vec<&CandleRow> = best.into_values().collect();
+
+    let mut saved = 0;
+    for chunk in unique.chunks(ROWS_PER_QUERY) {
+        let mut query = QueryBuilder::new(
+            "INSERT INTO candles_1s (exchange, symbol, ts, open, high, low, close, volume, trades) ",
+        );
+        query.push_values(chunk, |mut row, r| {
+            let c = &r.candle;
+            row.push_bind(r.exchange)
+                .push_bind(&r.symbol)
+                .push_bind(DateTime::<Utc>::from_timestamp(c.second, 0))
+                .push_bind(c.open)
+                .push_bind(c.high)
+                .push_bind(c.low)
+                .push_bind(c.close)
+                .push_bind(c.volume)
+                .push_bind(c.trades as i32);
+        });
+        query.push(
+            " ON CONFLICT (exchange, symbol, ts) DO UPDATE SET
+                 open = EXCLUDED.open, high = EXCLUDED.high, low = EXCLUDED.low,
+                 close = EXCLUDED.close, volume = EXCLUDED.volume, trades = EXCLUDED.trades
+             WHERE EXCLUDED.trades > candles_1s.trades",
+        );
+        saved += query.build().execute(pool).await?.rows_affected();
+    }
+    Ok(saved)
 }
 
 /// The newest second we have saved for this symbol, or None if we have nothing yet.
@@ -116,7 +138,32 @@ pub async fn init(pool: &PgPool) -> anyhow::Result<()> {
             start_offset      => INTERVAL '2 hours',
             end_offset        => INTERVAL '1 minute',
             schedule_interval => INTERVAL '1 minute',
-            if_not_exists     => TRUE);",
+            if_not_exists     => TRUE);
+
+        -- Storage: new chunks of 1 day, compress data older than 1 day (~10x smaller),
+        -- delete 1-second data after 7 days. 1-minute data is kept 30 days.
+        SELECT set_chunk_time_interval('candles_1s', INTERVAL '1 day');
+        DO $$
+        BEGIN
+            -- turning compression on twice is an error, so only do it the first time
+            IF NOT (SELECT compression_enabled FROM timescaledb_information.hypertables
+                    WHERE hypertable_name = 'candles_1s') THEN
+                ALTER TABLE candles_1s SET (timescaledb.compress,
+                    timescaledb.compress_segmentby = 'exchange, symbol',
+                    timescaledb.compress_orderby   = 'ts DESC');
+            END IF;
+            IF NOT (SELECT compression_enabled FROM timescaledb_information.hypertables
+                    WHERE hypertable_name = 'klines_1m') THEN
+                ALTER TABLE klines_1m SET (timescaledb.compress,
+                    timescaledb.compress_segmentby = 'exchange, symbol',
+                    timescaledb.compress_orderby   = 'ts DESC');
+            END IF;
+        END $$;
+        SELECT add_compression_policy('candles_1s', INTERVAL '1 day',   if_not_exists => TRUE);
+        SELECT add_retention_policy  ('candles_1s', INTERVAL '7 days',  if_not_exists => TRUE);
+        SELECT add_compression_policy('klines_1m',  INTERVAL '2 days',  if_not_exists => TRUE);
+        SELECT add_retention_policy  ('klines_1m',  INTERVAL '30 days', if_not_exists => TRUE);
+        SELECT add_retention_policy  ('candles_1m', INTERVAL '30 days', if_not_exists => TRUE);",
     )
     .execute(pool)
     .await?;
