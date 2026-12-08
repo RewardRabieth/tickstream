@@ -1,6 +1,6 @@
 use rust_decimal::Decimal;
 
-use crate::binance::Aggtrade;
+use crate::exchange::Trade;
 
 #[derive(Debug)]
 pub struct Candle {
@@ -14,7 +14,7 @@ pub struct Candle {
 }
 
 impl Candle {
-    pub fn new(second: i64, trade: &Aggtrade) -> Self {
+    pub fn new(second: i64, trade: &Trade) -> Self {
         Candle {
             second,
             open: trade.price,
@@ -39,7 +39,7 @@ impl Candle {
         }
     }
 
-    pub fn update(&mut self, trade: &Aggtrade) {
+    pub fn update(&mut self, trade: &Trade) {
         if trade.price > self.high {
             self.high = trade.price;
         }
@@ -67,15 +67,15 @@ impl CandleBuilder {
         }
     }
 
-    pub fn push(&mut self, trade: &Aggtrade) -> Vec<Candle> {
+    pub fn push(&mut self, trade: &Trade) -> Vec<Candle> {
         let mut finished = Vec::new();
 
-        if trade.agg_id <= self.last_id {
+        if trade.id <= self.last_id {
             return finished;
         }
-        self.last_id = trade.agg_id;
+        self.last_id = trade.id;
 
-        let second = trade.trade_time / 1000;
+        let second = trade.time_ms / 1000;
 
         match &mut self.current {
             Some(candle) if candle.second == second => candle.update(trade),
@@ -101,13 +101,13 @@ impl CandleBuilder {
 mod tests {
     use super::*;
 
-    fn trade(id: u64, time_ms: i64, price: &str, qty: &str) -> Aggtrade {
-        Aggtrade {
+    fn trade(id: u64, time_ms: i64, price: &str, qty: &str) -> Trade {
+        Trade {
             symbol: "BTCUSDT".to_string(),
-            agg_id: id,
+            id: id,
             price: price.parse().unwrap(),
             qty: qty.parse().unwrap(),
-            trade_time: time_ms,
+            time_ms: time_ms,
         }
     }
 

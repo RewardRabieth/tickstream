@@ -53,3 +53,50 @@ pub async fn latest_second(
             .await?;
     Ok(latest.map(|ts| ts.timestamp()))
 }
+
+/// Create the table, hypertable and 1-minute view if they don't exist yet.
+/// Safe to run every time the program starts (everything is IF NOT EXISTS).
+pub async fn init(pool: &PgPool) -> anyhow::Result<()> {
+    sqlx::raw_sql(
+        "CREATE TABLE IF NOT EXISTS candles_1s (
+            exchange TEXT        NOT NULL,
+            symbol   TEXT        NOT NULL,
+            ts       TIMESTAMPTZ NOT NULL,
+            open     NUMERIC     NOT NULL,
+            high     NUMERIC     NOT NULL,
+            low      NUMERIC     NOT NULL,
+            close    NUMERIC     NOT NULL,
+            volume   NUMERIC     NOT NULL,
+            trades   INTEGER     NOT NULL,
+            PRIMARY KEY (exchange, symbol, ts)
+        );
+
+        SELECT create_hypertable('candles_1s', by_range('ts'), if_not_exists => TRUE);
+
+        -- 1-minute candles, built automatically by TimescaleDB from the 1-second ones
+        CREATE MATERIALIZED VIEW IF NOT EXISTS candles_1m
+        WITH (timescaledb.continuous) AS
+        SELECT exchange,
+               symbol,
+               time_bucket('1 minute', ts) AS ts,
+               first(open, ts)             AS open,
+               max(high)                   AS high,
+               min(low)                    AS low,
+               last(close, ts)             AS close,
+               sum(volume)                 AS volume,
+               sum(trades)                 AS trades
+        FROM candles_1s
+        GROUP BY exchange, symbol, time_bucket('1 minute', ts)
+        WITH NO DATA;
+
+        -- Every minute, refresh the 1-minute candles for the last 2 hours
+        SELECT add_continuous_aggregate_policy('candles_1m',
+            start_offset      => INTERVAL '2 hours',
+            end_offset        => INTERVAL '1 minute',
+            schedule_interval => INTERVAL '1 minute',
+            if_not_exists     => TRUE);",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}

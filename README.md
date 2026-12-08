@@ -1,0 +1,100 @@
+# tickstream
+
+Collects live crypto trades from **Binance**, **Bybit** and **OKX**, turns them into
+**1-second OHLCV candles**, and stores them in **TimescaleDB**.
+
+Built step by step as a Rust learning project.
+
+## How it works
+
+```
+Binance WebSocket ─┐                               ┌─ candles_1s (hypertable)
+                   ├─ Trade ─ CandleBuilder ─ save ┤
+Bybit WebSocket  ──┤
+OKX WebSocket    ──┘  (one per symbol)             └─ candles_1m (continuous aggregate)
+         ▲
+Binance REST /klines ── backfill after every (re)connect
+```
+
+- **One task per exchange** (`tokio::spawn`), each with its own reconnect loop
+  (backoff 1s → 2s → … → 60s; 30s of silence = dead connection).
+- **One `CandleBuilder` per symbol**: skips duplicate/late trades (by trade id) and
+  fills seconds without trades with a flat candle at the previous close.
+- **Backfill** (Binance only — Bybit has no 1-second history): after each connect,
+  download 1s klines from the newest saved candle up to now (max 1 hour).
+- **Upsert rule**: a candle replaces an existing one only if it has *more trades*,
+  so real data overwrites gap fillers, never the other way round.
+
+## Code
+
+| File | What |
+|---|---|
+| `src/main.rs` | startup, one task per exchange, reconnect loop, read → build → save |
+| `src/exchange.rs` | common `Trade` struct and the `Exchange` trait |
+| `src/binance.rs` | Binance: combined stream URL, message parsing |
+| `src/bybit.rs` | Bybit: subscribe, ping, message parsing |
+| `src/okx.rs` | OKX: subscribe, plain-text ping, symbol format `BTC-USDT` |
+| `src/candle.rs` | `Candle` and `CandleBuilder` (gaps, duplicates) |
+| `src/backfill.rs` | Binance REST 1s klines, page by page |
+| `src/db.rs` | create tables, save candles, newest saved second |
+| `src/gaps.rs` | find missing seconds, repair them |
+
+## Run with Docker (database + collector)
+
+```sh
+docker compose up -d --build
+docker compose logs -f collector
+```
+
+The database is on `localhost:5433` (user `postgres`, password `secret`,
+database `tickstream`). Data is kept in the `tsdb-data` volume.
+
+## Run locally (for development)
+
+Start only the database, then run the collector with cargo:
+
+```sh
+docker compose up -d db
+cargo run
+```
+
+## Check for and repair missing seconds
+
+```sh
+cargo run -- gaps      # list missing seconds (last 24h)
+cargo run -- repair    # download the missing seconds from Binance and save them
+
+# in Docker:
+docker compose run --rm collector tickstream gaps
+docker compose run --rm collector tickstream repair
+```
+
+## Useful queries
+
+```sql
+-- latest candles
+SELECT * FROM candles_1s ORDER BY ts DESC LIMIT 10;
+
+-- 1-minute candles (built automatically every minute)
+SELECT * FROM candles_1m WHERE symbol = 'BTCUSDT' ORDER BY ts DESC LIMIT 10;
+
+-- same second, two exchanges
+SELECT b.ts, b.close AS binance, y.close AS bybit, b.close - y.close AS diff
+FROM candles_1s b
+JOIN candles_1s y ON y.ts = b.ts AND y.symbol = b.symbol AND y.exchange = 'bybit'
+WHERE b.exchange = 'binance' AND b.symbol = 'BTCUSDT'
+ORDER BY b.ts DESC LIMIT 10;
+```
+
+## Tests
+
+```sh
+cargo test
+```
+
+## Known limitations
+
+- Automatic backfill only fills **from the newest saved candle forward**. Holes in the
+  middle need `repair` (run it by hand, or on a schedule).
+- Bybit and OKX gaps can't be backfilled (no 1-second REST history).
+- The last candle of each symbol is saved only when the next trade arrives.

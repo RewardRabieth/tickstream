@@ -1,6 +1,11 @@
 use rust_decimal::Decimal;
 use serde::Deserialize;
 
+use crate::exchange::{Exchange, Trade};
+
+/// Binance spot market.
+pub struct Binance;
+
 #[derive(Debug, Deserialize)]
 pub struct Aggtrade {
     #[serde(rename = "s")]
@@ -34,6 +39,34 @@ pub fn combined_url(symbols: &[&str]) -> String {
         "wss://stream.binance.com:9443/stream?streams={}",
         streams.join("/")
     )
+}
+
+impl Exchange for Binance {
+    fn name(&self) -> &'static str {
+        "binance"
+    }
+
+    /// Binance takes the symbols in the URL, so no subscribe message is needed.
+    fn ws_url(&self, symbols: &[&str]) -> String {
+        combined_url(symbols)
+    }
+
+    fn parse(&self, text: &str) -> anyhow::Result<Vec<Trade>> {
+        let msg: StreamMessage = serde_json::from_str(text)?;
+        let t = msg.data;
+        Ok(vec![Trade {
+            symbol: t.symbol,
+            id: t.agg_id,
+            price: t.price,
+            qty: t.qty,
+            time_ms: t.trade_time,
+        }])
+    }
+
+    /// Binance has 1-second klines on its REST API, so we can backfill.
+    fn has_1s_history(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]

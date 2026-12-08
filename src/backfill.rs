@@ -43,7 +43,7 @@ fn kline_to_candle(row: KlineRow) -> Candle {
     }
 }
 
-/// Download the 1-second candles we missed for one symbol (e.g. "BTCUSDT")
+/// Binance only. Download the 1-second candles we missed for one symbol (e.g. "BTCUSDT")
 /// and save them. Returns how many candles were saved.
 pub async fn backfill_symbol(
     http: &reqwest::Client,
@@ -54,18 +54,30 @@ pub async fn backfill_symbol(
     let oldest_allowed = now - MAX_BACKFILL_SECS;
 
     // Start from the newest second already in the database (or 1 hour ago if we have nothing)
-    let mut start = match db::latest_second(pool, "binance", symbol).await? {
+    let start = match db::latest_second(pool, "binance", symbol).await? {
         Some(latest) => latest.max(oldest_allowed),
         None => oldest_allowed,
     };
 
+    backfill_range(http, pool, symbol, start, now).await
+}
+
+/// Binance only. Download and save the 1-second candles from `start` to `end`
+/// (both in seconds, both included). Returns how many candles were saved.
+pub async fn backfill_range(
+    http: &reqwest::Client,
+    pool: &PgPool,
+    symbol: &str,
+    mut start: i64,
+    end: i64,
+) -> anyhow::Result<usize> {
     let mut saved = 0;
     // Binance returns at most 1000 candles per request, so ask page by page
-    while start <= now {
+    while start <= end {
         let url = format!(
             "{KLINES_URL}?symbol={symbol}&interval=1s&startTime={}&endTime={}&limit=1000",
             start * 1000,
-            now * 1000
+            end * 1000
         );
         let rows: Vec<KlineRow> = http
             .get(&url)

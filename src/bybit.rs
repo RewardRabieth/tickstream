@@ -1,0 +1,97 @@
+use rust_decimal::Decimal;
+use serde::Deserialize;
+
+use crate::exchange::{Exchange, Trade};
+
+/// Bybit spot market. Docs: https://bybit-exchange.github.io/docs/v5/websocket/public/trade
+pub struct Bybit;
+
+/// Every Bybit message. Only trade messages have `data`;
+/// others ("subscribed", "pong") don't, so `default` gives an empty list.
+#[derive(Debug, Deserialize)]
+struct BybitMessage {
+    #[serde(default)]
+    data: Vec<BybitTrade>,
+}
+
+/// One trade, as Bybit sends it.
+#[derive(Debug, Deserialize)]
+struct BybitTrade {
+    #[serde(rename = "s")]
+    symbol: String,
+    #[serde(rename = "i")]
+    id: String, // a number, but sent as text: "2290000001299182280"
+    #[serde(rename = "p")]
+    price: Decimal,
+    #[serde(rename = "v")]
+    qty: Decimal,
+    #[serde(rename = "T")]
+    time_ms: i64,
+}
+
+impl Exchange for Bybit {
+    fn name(&self) -> &'static str {
+        "bybit"
+    }
+
+    fn ws_url(&self, _symbols: &[&str]) -> String {
+        "wss://stream.bybit.com/v5/public/spot".to_string()
+    }
+
+    /// Bybit wants us to ask for the symbols after connecting:
+    /// {"op":"subscribe","args":["publicTrade.BTCUSDT","publicTrade.ETHUSDT"]}
+    fn subscribe_messages(&self, symbols: &[&str]) -> Vec<String> {
+        let topics: Vec<String> = symbols
+            .iter()
+            .map(|s| format!("publicTrade.{}", s.to_uppercase()))
+            .collect();
+        let msg = serde_json::json!({ "op": "subscribe", "args": topics });
+        vec![msg.to_string()]
+    }
+
+    /// Bybit closes connections that stay quiet, so we say "ping" every 20s.
+    fn ping_message(&self) -> Option<String> {
+        Some(r#"{"op":"ping"}"#.to_string())
+    }
+
+    fn parse(&self, text: &str) -> anyhow::Result<Vec<Trade>> {
+        let msg: BybitMessage = serde_json::from_str(text)?;
+        let mut trades = Vec::new();
+        for t in msg.data {
+            trades.push(Trade {
+                symbol: t.symbol,
+                id: t.id.parse()?, // "2290000001299182280" → 2290000001299182280
+                price: t.price,
+                qty: t.qty,
+                time_ms: t.time_ms,
+            });
+        }
+        // One message can hold many trades; make sure they're oldest first,
+        // otherwise the duplicate check would throw away the older ones.
+        trades.sort_by_key(|t| t.id);
+        Ok(trades)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_trade_message_oldest_first() {
+        let json = r#"{"topic":"publicTrade.BTCUSDT","type":"snapshot","ts":1,"data":[
+            {"T":1700000000200,"s":"BTCUSDT","S":"Buy","v":"0.2","p":"100.5","L":"PlusTick","i":"12","BT":false},
+            {"T":1700000000100,"s":"BTCUSDT","S":"Sell","v":"0.1","p":"100.4","L":"MinusTick","i":"11","BT":false}]}"#;
+        let trades = Bybit.parse(json).unwrap();
+        assert_eq!(trades.len(), 2);
+        assert_eq!(trades[0].id, 11);
+        assert_eq!(trades[1].id, 12);
+        assert_eq!(trades[1].price.to_string(), "100.5");
+    }
+
+    #[test]
+    fn ignores_non_trade_messages() {
+        let json = r#"{"success":true,"ret_msg":"","conn_id":"abc","op":"subscribe"}"#;
+        assert!(Bybit.parse(json).unwrap().is_empty());
+    }
+}
