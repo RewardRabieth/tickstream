@@ -120,6 +120,29 @@ pub struct SpreadPoint {
     pub okx: f64,   // OKX close − Binance close
 }
 
+/// Cumulative volume delta (buy − sell, added up) per exchange at one moment.
+#[derive(Clone, Debug)]
+pub struct CvdPoint {
+    pub ts: DateTime<Utc>,
+    pub binance: f64,
+    pub bybit: f64,
+    pub okx: f64,
+}
+
+/// How many seconds one CVD point covers, and how far back the CVD panel looks.
+pub const CVD_STEP: i64 = 10;
+pub const CVD_WINDOW: i64 = 30 * 60;
+
+/// One big single trade.
+#[derive(Clone, Debug, sqlx::FromRow)]
+pub struct LargeTrade {
+    pub exchange: String,
+    pub ts: DateTime<Utc>,
+    pub price: f64,
+    pub qty: f64,
+    pub side: String, // "buy" or "sell"
+}
+
 /// Everything the window needs to draw one frame.
 #[derive(Clone, Debug)]
 pub struct Snapshot {
@@ -132,6 +155,10 @@ pub struct Snapshot {
     pub sparks: Vec<(String, Vec<f64>)>,
     /// Last 3 minutes of Bybit/OKX minus Binance for the selected symbol
     pub spread: Vec<SpreadPoint>,
+    /// Last 30 minutes of CVD for the selected symbol, all three exchanges
+    pub cvd: Vec<CvdPoint>,
+    /// Newest big trades for the selected symbol
+    pub large: Vec<LargeTrade>,
 }
 
 impl Snapshot {
@@ -401,6 +428,34 @@ async fn fetch(pool: &PgPool, sel: &Selection) -> anyhow::Result<Snapshot> {
         })
         .collect();
 
+    // CVD: delta per 10 seconds per exchange, then added up over time
+    let delta_rows: Vec<(String, i64, f64)> = sqlx::query_as(
+        "SELECT exchange,
+                EXTRACT(EPOCH FROM time_bucket(make_interval(secs => $2), ts))::int8 AS bucket,
+                sum(2 * buy_volume - volume)::float8 AS delta
+         FROM candles_1s
+         WHERE symbol = $1 AND buy_volume IS NOT NULL
+           AND ts > now() - make_interval(secs => $3)
+         GROUP BY exchange, bucket",
+    )
+    .bind(&sel.symbol)
+    .bind(CVD_STEP as f64)
+    .bind(CVD_WINDOW as f64)
+    .fetch_all(pool)
+    .await?;
+    let cvd = cumulate(&delta_rows, now - CVD_WINDOW, now, CVD_STEP);
+
+    let large: Vec<LargeTrade> = sqlx::query_as(
+        "SELECT exchange, ts, price::float8, qty::float8, side
+         FROM large_trades
+         WHERE symbol = $1 AND ts > now() - INTERVAL '24 hours'
+         ORDER BY ts DESC
+         LIMIT 40",
+    )
+    .bind(&sel.symbol)
+    .fetch_all(pool)
+    .await?;
+
     Ok(Snapshot {
         selection: sel.clone(),
         symbols,
@@ -408,6 +463,8 @@ async fn fetch(pool: &PgPool, sel: &Selection) -> anyhow::Result<Snapshot> {
         markets,
         sparks,
         spread,
+        cvd,
+        large,
     })
 }
 
@@ -472,6 +529,37 @@ fn carry_forward(points: &[(i64, f64)], from: i64, to: i64) -> Vec<f64> {
         .collect()
 }
 
+/// Turn (exchange, bucket start, delta) rows into running totals per exchange,
+/// one point every `step` seconds from `from` to `to`. A bucket without trades adds 0.
+fn cumulate(rows: &[(String, i64, f64)], from: i64, to: i64, step: i64) -> Vec<CvdPoint> {
+    use std::collections::HashMap;
+    let deltas: HashMap<(&str, i64), f64> = rows
+        .iter()
+        .map(|(e, b, d)| ((e.as_str(), *b), *d))
+        .collect();
+
+    let mut totals = [0.0_f64; 3];
+    let mut out = Vec::new();
+    // Start at the first bucket that has data (no long flat line before buy volume existed)
+    let first = rows.iter().map(|(_, b, _)| *b).min().unwrap_or(to);
+    let mut bucket = from.max(first).div_euclid(step) * step;
+    while bucket <= to {
+        for (i, exchange) in EXCHANGES.iter().enumerate() {
+            totals[i] += deltas.get(&(*exchange, bucket)).copied().unwrap_or(0.0);
+        }
+        if let Some(ts) = DateTime::from_timestamp(bucket, 0) {
+            out.push(CvdPoint {
+                ts,
+                binance: totals[0],
+                bybit: totals[1],
+                okx: totals[2],
+            });
+        }
+        bucket += step;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -496,6 +584,21 @@ mod tests {
         assert_eq!(out[1].close, 5.0); // filler repeats the previous close
         assert_eq!(out[1].trades, 0);
         assert_eq!(out[4].close, 6.0); // filled up to `until`
+    }
+
+    #[test]
+    fn cvd_adds_up_deltas_per_exchange() {
+        let rows = vec![
+            ("binance".to_string(), 0, 3.0),
+            ("binance".to_string(), 20, -1.0),
+            ("okx".to_string(), 10, 2.0),
+        ];
+        let cvd = cumulate(&rows, -50, 20, 10); // starts at 0, the first bucket with data
+        let binance: Vec<f64> = cvd.iter().map(|p| p.binance).collect();
+        let okx: Vec<f64> = cvd.iter().map(|p| p.okx).collect();
+        assert_eq!(binance, vec![3.0, 3.0, 2.0]); // +3, +0, −1
+        assert_eq!(okx, vec![0.0, 2.0, 2.0]);
+        assert!(cvd.iter().all(|p| p.bybit == 0.0));
     }
 
     #[test]

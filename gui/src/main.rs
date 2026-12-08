@@ -15,7 +15,10 @@ use gpui_kit::component::{ActiveTheme, Theme, ThemeMode, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use data::{ChartCandle, EXCHANGES, PINNED, Selection, Shared, Snapshot, SpreadPoint, Timeframe};
+use data::{
+    ChartCandle, CvdPoint, EXCHANGES, LargeTrade, PINNED, Selection, Shared, Snapshot, SpreadPoint,
+    Timeframe,
+};
 use palette::{Palette, alpha, palette};
 
 /// How the screener is ordered.
@@ -624,9 +627,8 @@ impl Terminal {
             format!("last {}", self.selection.timeframe.label()),
             p,
         )
-        .w(px(300.))
-        .flex_none()
-        .h_full()
+        .flex_1()
+        .min_h_0()
         .child(head)
         .child(div().flex_1().min_h_0().overflow_hidden().child(list))
     }
@@ -736,6 +738,198 @@ impl Terminal {
                     .child(legend("OKX", p.okx, last.as_ref().map(|s| s.okx))),
             )
             .child(body)
+    }
+
+    /// Centre, under the chart: CVD on all three exchanges for the selected pair.
+    fn cvd(&self, p: Palette, mono: &SharedString) -> impl IntoElement {
+        let points: Vec<CvdPoint> = self.current().map(|s| s.cvd.clone()).unwrap_or_default();
+        let last = points.last().cloned();
+        let (base, _) = split_symbol(&self.selection.symbol);
+        let base = base.to_string();
+
+        let legend = |name: &'static str, color: Hsla, value: Option<f64>| {
+            h_flex()
+                .gap_2()
+                .child(div().size(px(8.)).rounded_full().bg(color))
+                .child(div().text_color(p.muted).child(name))
+                .when_some(value, |d, v| {
+                    d.child(
+                        div()
+                            .font_family(mono.clone())
+                            .text_color(p.trend(v))
+                            .child(format!("{v:+.2} {base}")),
+                    )
+                })
+        };
+
+        let body: AnyElement = if points.len() < 2 {
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_xs()
+                .text_color(p.muted)
+                .child("Collecting buy/sell volume…")
+                .into_any_element()
+        } else {
+            // All three lines share one y range so they can be compared
+            let values = || points.iter().flat_map(|c| [c.binance, c.bybit, c.okx]);
+            let min = values().fold(0.0_f64, f64::min);
+            let max = values().fold(0.0_f64, f64::max);
+            let pad = ((max - min) * 0.1).max(1e-9);
+            let (min, max) = (min - pad, max + pad);
+
+            let line = |id: &'static str, color: Hsla, pick: fn(&CvdPoint) -> f64, axes: bool| {
+                LineChart::new(points.clone())
+                    .id(id)
+                    .appear(false)
+                    .interactive(false)
+                    .x(|c: &CvdPoint| {
+                        SharedString::from(c.ts.with_timezone(&Local).format("%H:%M").to_string())
+                    })
+                    .y(pick)
+                    .y_domain(min, max)
+                    .stroke(color)
+                    .linear()
+                    .x_axis(axes)
+                    .grid(axes)
+                    .tick_margin((points.len() / 6).max(1))
+                    .reference_line(0.0)
+            };
+            div()
+                .flex_1()
+                .min_h_0()
+                .relative()
+                .mx_3()
+                .mb_2()
+                .child(div().absolute().inset_0().child(line(
+                    "cvd-binance",
+                    p.accent,
+                    |c| c.binance,
+                    true,
+                )))
+                .child(div().absolute().inset_0().child(line(
+                    "cvd-bybit",
+                    p.bybit,
+                    |c| c.bybit,
+                    false,
+                )))
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(line("cvd-okx", p.okx, |c| c.okx, false)),
+                )
+                .into_any_element()
+        };
+
+        widget(
+            "CVD · buy − sell volume",
+            "last 30m · 10s steps".to_string(),
+            p,
+        )
+        .h(px(210.))
+        .flex_none()
+        .child(
+            h_flex()
+                .px_3()
+                .py_2()
+                .gap_4()
+                .text_xs()
+                .child(legend(
+                    "Binance",
+                    p.accent,
+                    last.as_ref().map(|c| c.binance),
+                ))
+                .child(legend("Bybit", p.bybit, last.as_ref().map(|c| c.bybit)))
+                .child(legend("OKX", p.okx, last.as_ref().map(|c| c.okx))),
+        )
+        .child(body)
+    }
+
+    /// Right, under the tape: single trades worth $50k or more.
+    fn large_trades(&self, p: Palette, mono: &SharedString) -> impl IntoElement {
+        let trades: Vec<LargeTrade> = self.current().map(|s| s.large.clone()).unwrap_or_default();
+        let biggest = trades
+            .iter()
+            .map(|t| t.price * t.qty)
+            .fold(0.0_f64, f64::max);
+
+        let mut list = v_flex().font_family(mono.clone()).text_xs();
+        if trades.is_empty() {
+            list = list.child(
+                div()
+                    .p_3()
+                    .text_color(p.muted)
+                    .font_family(SharedString::from(".SystemUIFont"))
+                    .child("No trades ≥ $50k in the last 24h"),
+            );
+        }
+        for t in trades {
+            let usd = t.price * t.qty;
+            let color = if t.side == "buy" { p.up } else { p.down };
+            let dot = match t.exchange.as_str() {
+                "bybit" => p.bybit,
+                "okx" => p.okx,
+                _ => p.accent,
+            };
+            // Bar width = size compared with the biggest trade in the list
+            let share = if biggest > 0.0 {
+                (usd / biggest) as f32
+            } else {
+                0.0
+            };
+            list = list.child(
+                h_flex()
+                    .relative()
+                    .px_3()
+                    .py(px(3.))
+                    .gap_2()
+                    .child(
+                        div()
+                            .absolute()
+                            .right_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(relative(share * 0.6))
+                            .bg(alpha(color, 0.12)),
+                    )
+                    .child(div().size(px(6.)).rounded_full().bg(dot))
+                    .child(
+                        div()
+                            .w(px(58.))
+                            .text_color(p.muted)
+                            .child(t.ts.with_timezone(&Local).format("%H:%M:%S").to_string()),
+                    )
+                    .child(
+                        div()
+                            .w(px(32.))
+                            .text_color(color)
+                            .child(if t.side == "buy" { "BUY" } else { "SELL" }),
+                    )
+                    .child(div().flex_1().text_right().child(format::price(t.price)))
+                    .child(
+                        div()
+                            .w(px(64.))
+                            .text_right()
+                            .text_color(color)
+                            .child(format!("${}", format::volume(usd))),
+                    ),
+            );
+        }
+
+        widget("Large trades", "≥ $50k · 24h".to_string(), p)
+            .h(px(300.))
+            .flex_none()
+            .child(
+                div()
+                    .id("large-rows")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(list),
+            )
     }
 
     /// Bottom: the selected pair on every exchange.
@@ -907,9 +1101,18 @@ impl Render for Terminal {
                             .h_full()
                             .gap_2()
                             .child(self.chart(p, &mono))
+                            .child(self.cvd(p, &mono))
                             .child(self.venues(p, &mono, cx)),
                     )
-                    .child(self.tape(p, &mono)),
+                    .child(
+                        v_flex()
+                            .w(px(300.))
+                            .flex_none()
+                            .h_full()
+                            .gap_2()
+                            .child(self.tape(p, &mono))
+                            .child(self.large_trades(p, &mono)),
+                    ),
             )
             .child(self.status_bar(p))
     }
