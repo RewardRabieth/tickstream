@@ -119,17 +119,16 @@ impl CandleBuilder {
 }
 
 #[cfg(test)]
-
 mod tests {
     use super::*;
 
     fn trade(id: u64, time_ms: i64, price: &str, qty: &str) -> Trade {
         Trade {
             symbol: "BTCUSDT".to_string(),
-            id: id,
+            id,
             price: price.parse().unwrap(),
             qty: qty.parse().unwrap(),
-            time_ms: time_ms,
+            time_ms,
             side: Side::Buy,
         }
     }

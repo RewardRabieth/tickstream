@@ -1,0 +1,18 @@
+[package]
+name = "tickstream-types"
+description = "Data types shared by the tickstream API server and its apps (web, desktop)"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["serde", "std"] }
+serde = { version = "1.0.229", features = ["derive"] }
+# Only the server reads these types straight from Postgres. Behind a feature so the
+# web app (WebAssembly) doesn't have to compile a database driver it can't use.
+sqlx = { version = "0.9.1", default-features = false, features = ["derive", "chrono"], optional = true }
+
+[features]
+server = ["dep:sqlx"]
+
+[dev-dependencies]
+serde_json = "1.0.154"

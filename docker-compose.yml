@@ -33,5 +33,19 @@ services:
         condition: service_healthy # wait until the database accepts connections
     restart: unless-stopped # if the program crashes, start it again
 
+
+  # The API: serves the data to the web/desktop apps (http://localhost:8080/api/health)
+  api:
+    build: .
+    command: ["tickstream-api"]
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://postgres:secret@db:5432/tickstream
+      TICKSTREAM_API_ADDR: 0.0.0.0:8080 # inside the container: accept connections from outside it
+    ports:
+      - "${API_PORT:-8080}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
 volumes:
   tsdb-data:

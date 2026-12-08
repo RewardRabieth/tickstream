@@ -1,0 +1,231 @@
+//! tickstream API: serves the collected market data over HTTP (history) and
+//! WebSocket (live). Every app — web, desktop, mobile — talks to this, never to the database.
+//!
+//!   GET /api/health
+//!   GET /api/markets                                   pairs + latest numbers
+//!   GET /api/candles?exchange=binance&symbol=BTCUSDT&tf=15m
+//!   GET /api/sparks?exchange=binance                   3-minute price lines
+//!   GET /api/spread?symbol=BTCUSDT                     Bybit/OKX minus Binance
+//!   GET /api/cvd?symbol=BTCUSDT                        cumulative volume delta
+//!   GET /api/large-trades?symbol=BTCUSDT
+//!   WS  /api/live?exchange=binance&symbol=BTCUSDT      new 1-second candles (both optional)
+
+mod live;
+mod queries;
+
+use axum::extract::ws::WebSocketUpgrade;
+use axum::extract::{Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use serde::Deserialize;
+use sqlx::PgPool;
+use tickstream_types::{
+    Candle, CvdPoint, EXCHANGES, LargeTrade, Markets, Spark, SpreadPoint, Timeframe,
+};
+use tower_http::cors::CorsLayer;
+
+/// Shared by every request. Clone is cheap: PgPool and the broadcast Sender are handles.
+#[derive(Clone)]
+struct AppState {
+    pool: PgPool,
+    feed: live::Feed,
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let db_url = std::env::var("DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://postgres:secret@localhost:5433/tickstream".to_string());
+    // Default: only this computer can connect. In Docker / on a server set 0.0.0.0:8080.
+    let addr =
+        std::env::var("TICKSTREAM_API_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".to_string());
+
+    let pool = PgPool::connect(&db_url).await?;
+    let state = AppState {
+        feed: live::start(pool.clone()),
+        pool,
+    };
+
+    let app = Router::new()
+        .route("/api/health", get(|| async { "ok" }))
+        .route("/api/markets", get(markets))
+        .route("/api/candles", get(candles))
+        .route("/api/sparks", get(sparks))
+        .route("/api/spread", get(spread))
+        .route("/api/cvd", get(cvd))
+        .route("/api/large-trades", get(large_trades))
+        .route("/api/live", get(live_feed))
+        // Lets a web app on another port/domain call us. Wide open for development;
+        // restricted to our own domain before launch.
+        .layer(CorsLayer::permissive())
+        .with_state(state);
+
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    println!("tickstream API listening on http://{addr}");
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+// ------------------------------------------------------------------ handlers
+// Each handler: read the query parameters, check them, ask the database, answer with JSON.
+
+#[derive(Deserialize)]
+struct CandleParams {
+    exchange: String,
+    symbol: String,
+    tf: Option<String>,
+}
+
+async fn candles(
+    State(s): State<AppState>,
+    Query(p): Query<CandleParams>,
+) -> Result<Json<Vec<Candle>>, ApiError> {
+    let exchange = check_exchange(&p.exchange)?;
+    let symbol = check_symbol(&p.symbol)?;
+    let tf: Timeframe =
+        p.tf.as_deref()
+            .unwrap_or("1m")
+            .parse()
+            .map_err(ApiError::BadRequest)?;
+    Ok(Json(queries::candles(&s.pool, exchange, symbol, tf).await?))
+}
+
+async fn markets(State(s): State<AppState>) -> Result<Json<Markets>, ApiError> {
+    Ok(Json(queries::markets(&s.pool).await?))
+}
+
+#[derive(Deserialize)]
+struct ExchangeParam {
+    exchange: String,
+}
+
+async fn sparks(
+    State(s): State<AppState>,
+    Query(p): Query<ExchangeParam>,
+) -> Result<Json<Vec<Spark>>, ApiError> {
+    let exchange = check_exchange(&p.exchange)?;
+    Ok(Json(queries::sparks(&s.pool, exchange).await?))
+}
+
+#[derive(Deserialize)]
+struct SymbolParam {
+    symbol: String,
+}
+
+async fn spread(
+    State(s): State<AppState>,
+    Query(p): Query<SymbolParam>,
+) -> Result<Json<Vec<SpreadPoint>>, ApiError> {
+    let symbol = check_symbol(&p.symbol)?;
+    Ok(Json(queries::spread(&s.pool, symbol).await?))
+}
+
+async fn cvd(
+    State(s): State<AppState>,
+    Query(p): Query<SymbolParam>,
+) -> Result<Json<Vec<CvdPoint>>, ApiError> {
+    let symbol = check_symbol(&p.symbol)?;
+    Ok(Json(queries::cvd(&s.pool, symbol).await?))
+}
+
+async fn large_trades(
+    State(s): State<AppState>,
+    Query(p): Query<SymbolParam>,
+) -> Result<Json<Vec<LargeTrade>>, ApiError> {
+    let symbol = check_symbol(&p.symbol)?;
+    Ok(Json(queries::large_trades(&s.pool, symbol).await?))
+}
+
+/// Upgrade the HTTP request to a WebSocket, then stream candles to it.
+async fn live_feed(
+    ws: WebSocketUpgrade,
+    State(s): State<AppState>,
+    Query(filter): Query<live::Filter>,
+) -> Result<Response, ApiError> {
+    if let Some(e) = &filter.exchange {
+        check_exchange(e)?;
+    }
+    if let Some(sym) = &filter.symbol {
+        check_symbol(sym)?;
+    }
+    let feed = s.feed.subscribe();
+    Ok(ws.on_upgrade(move |socket| live::client(socket, feed, filter)))
+}
+
+// ------------------------------------------------------------------ input checks
+
+fn check_exchange(e: &str) -> Result<&str, ApiError> {
+    if EXCHANGES.contains(&e) {
+        Ok(e)
+    } else {
+        Err(ApiError::BadRequest(format!(
+            "unknown exchange '{e}' (use binance, bybit or okx)"
+        )))
+    }
+}
+
+/// Symbols look like "BTCUSDT": 2–20 capital letters or digits.
+fn check_symbol(s: &str) -> Result<&str, ApiError> {
+    let ok = (2..=20).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+    if ok {
+        Ok(s)
+    } else {
+        Err(ApiError::BadRequest(format!(
+            "invalid symbol '{s}' (example: BTCUSDT)"
+        )))
+    }
+}
+
+// ------------------------------------------------------------------ errors
+
+/// Everything a handler can fail with. `?` converts database errors into this
+/// (thanks to the From impl), and IntoResponse turns it into an HTTP answer.
+enum ApiError {
+    BadRequest(String),
+    Database(sqlx::Error),
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(e: sqlx::Error) -> Self {
+        ApiError::Database(e)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        match self {
+            ApiError::BadRequest(msg) => (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": msg })),
+            )
+                .into_response(),
+            ApiError::Database(e) => {
+                // Log the details for us; never show database internals to the public
+                eprintln!("[api] database error: {e}");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": "internal error" })),
+                )
+                    .into_response()
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checks_inputs() {
+        assert!(check_exchange("okx").is_ok());
+        assert!(check_exchange("kraken").is_err());
+        assert!(check_symbol("BTCUSDT").is_ok());
+        assert!(check_symbol("btcusdt").is_err()); // lower case
+        assert!(check_symbol("BTC'; DROP TABLE x;--").is_err());
+        assert!(check_symbol("").is_err());
+    }
+}

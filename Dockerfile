@@ -1,14 +1,20 @@
-# ---- Stage 1: build the program (big image with the Rust compiler) ----
+# One image with both programs: the collector (tickstream) and the API (tickstream-api).
+# docker-compose.yml decides which one each container runs.
+
+# ---- Stage 1: build (big image with the Rust compiler) ----
 FROM rust:1-bookworm AS builder
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
-COPY src ./src
-RUN cargo build --release
+COPY collector ./collector
+COPY api ./api
+COPY types ./types
+RUN cargo build --release -p tickstream-collector -p tickstream-api
 
-# ---- Stage 2: run it (small image with only what the program needs) ----
+# ---- Stage 2: run (small image with only what the programs need) ----
 FROM debian:bookworm-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libssl3 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /app/target/release/tickstream /usr/local/bin/tickstream
+COPY --from=builder /app/target/release/tickstream-api /usr/local/bin/tickstream-api
 CMD ["tickstream"]

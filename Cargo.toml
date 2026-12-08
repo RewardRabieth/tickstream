@@ -1,16 +1,14 @@
-[package]
-name = "tickstream"
+# One workspace, several crates that share one Cargo.lock and one target/ folder.
+#   collector  - reads the exchanges, writes TimescaleDB          (binary: tickstream)
+#   api        - serves the data over HTTP + WebSocket            (binary: tickstream-api)
+#   types      - data types shared by the server and the apps     (library)
+# gui/ (the desktop app) stays outside for now: it needs a newer Rust toolchain.
+[workspace]
+members = ["collector", "api", "types"]
+exclude = ["gui"]
+default-members = ["collector"] # plain `cargo run` = the collector, like before
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
-
-[dependencies]
-anyhow = "1.0.104"
-chrono = "0.4.45"
-futures-util = "0.3.34"
-reqwest = { version = "0.13.5", features = ["json"] }
-rust_decimal = { version = "1.43.0", features = ["serde"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
-sqlx = { version = "0.9.1", features = ["runtime-tokio", "postgres", "chrono", "rust_decimal"] }
-tokio = { version = "1.54.1", features = ["full"] }
-tokio-tungstenite = { version = "0.30.0", features = ["native-tls"] }

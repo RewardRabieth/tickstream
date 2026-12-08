@@ -29,16 +29,16 @@ Binance REST /klines ── backfill after every (re)connect
 
 | File | What |
 |---|---|
-| `src/main.rs` | startup, one task per exchange, reconnect loop, read → build → save |
-| `src/exchange.rs` | common `Trade` struct and the `Exchange` trait |
-| `src/binance.rs` | Binance: combined stream URL, message parsing |
-| `src/bybit.rs` | Bybit: subscribe, ping, message parsing |
-| `src/okx.rs` | OKX: subscribe, plain-text ping, symbol format `BTC-USDT` |
-| `src/candle.rs` | `Candle` and `CandleBuilder` (gaps, duplicates) |
-| `src/backfill.rs` | Binance REST 1s klines, page by page |
-| `src/db.rs` | create tables, save candles, newest saved second |
-| `src/gaps.rs` | find missing seconds, repair them |
-| `src/history.rs` | 1-minute history from Binance, Bybit and OKX REST APIs |
+| `collector/src/main.rs` | startup, one task per exchange, reconnect loop, read → build → save |
+| `collector/src/exchange.rs` | common `Trade` struct and the `Exchange` trait |
+| `collector/src/binance.rs` | Binance: combined stream URL, message parsing |
+| `collector/src/bybit.rs` | Bybit: subscribe, ping, message parsing |
+| `collector/src/okx.rs` | OKX: subscribe, plain-text ping, symbol format `BTC-USDT` |
+| `collector/src/candle.rs` | `Candle` and `CandleBuilder` (gaps, duplicates) |
+| `collector/src/backfill.rs` | Binance REST 1s klines, page by page |
+| `collector/src/db.rs` | create tables, save candles, newest saved second |
+| `collector/src/gaps.rs` | find missing seconds, repair them |
+| `collector/src/history.rs` | 1-minute history from Binance, Bybit and OKX REST APIs |
 
 ## Run with Docker (database + collector)
 
@@ -66,6 +66,43 @@ The collector keeps 7 days of 1-minute candles from all exchanges in `klines_1m`
 
 ```sh
 cargo run -- history 30   # 30 days
+```
+
+## Workspace layout
+
+| Crate | What |
+|---|---|
+| `collector/` | reads the exchanges, writes TimescaleDB (binary `tickstream`) |
+| `api/` | HTTP + WebSocket API for the apps (binary `tickstream-api`) |
+| `types/` | data types shared by the API and every app (compiles to WebAssembly too) |
+| `gui/` | native desktop dashboard (separate, needs a newer Rust) |
+
+`cargo run` in the main folder still starts the collector.
+
+## API (`api/`)
+
+Every app (web, desktop, mobile) talks to the API, never to the database.
+
+```sh
+cargo run -p tickstream-api          # http://127.0.0.1:8080
+# or with Docker: docker compose up -d  (starts db + collector + api)
+```
+
+| Endpoint | Answer |
+|---|---|
+| `GET /api/health` | `ok` |
+| `GET /api/markets` | collected pairs + latest numbers per exchange |
+| `GET /api/candles?exchange=binance&symbol=BTCUSDT&tf=15m` | up to 120 candles (`tf`: 1s 5s 15s 1m 5m 15m 1h) |
+| `GET /api/sparks?exchange=binance` | 3-minute price line per pair |
+| `GET /api/spread?symbol=BTCUSDT` | Bybit / OKX minus Binance, per second |
+| `GET /api/cvd?symbol=BTCUSDT` | cumulative volume delta, 3 exchanges, 30 minutes |
+| `GET /api/large-trades?symbol=BTCUSDT` | trades ≥ $50k, last 24h |
+| `WS /api/live?exchange=okx&symbol=BTCUSDT` | new 1-second candles as they happen (both filters optional) |
+
+Watch the live feed in a terminal:
+
+```sh
+cargo run -p tickstream-api --example live -- okx BTCUSDT
 ```
 
 ## Desktop dashboard (`gui/`)
