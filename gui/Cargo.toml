@@ -1,0 +1,11 @@
+[package]
+name = "tickstream-gui"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+chrono = "0.4.45"
+gpui-kit = "0.13"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "derive"] }
+tokio = { version = "1.54.1", features = ["rt", "time"] }

@@ -38,6 +38,7 @@ Binance REST /klines ── backfill after every (re)connect
 | `src/backfill.rs` | Binance REST 1s klines, page by page |
 | `src/db.rs` | create tables, save candles, newest saved second |
 | `src/gaps.rs` | find missing seconds, repair them |
+| `src/history.rs` | 1-minute history from Binance, Bybit and OKX REST APIs |
 
 ## Run with Docker (database + collector)
 
@@ -57,6 +58,28 @@ Start only the database, then run the collector with cargo:
 docker compose up -d db
 cargo run
 ```
+
+## 1-minute history
+
+The collector keeps 7 days of 1-minute candles from all exchanges in `klines_1m`
+(downloaded on startup, then refreshed every 10 minutes). For more:
+
+```sh
+cargo run -- history 30   # 30 days
+```
+
+## Desktop dashboard (`gui/`)
+
+A native app built with [gpui-kit](https://github.com/longbridge/gpui-kit): market list,
+live candlestick chart (1s / 1m), and the same pair compared across exchanges.
+It only reads the database, so run the collector at the same time.
+
+```sh
+cd gui
+cargo run --release
+```
+
+`gui/rust-toolchain.toml` pins a newer Rust for this folder only (gpui-kit needs it).
 
 ## Check for and repair missing seconds
 

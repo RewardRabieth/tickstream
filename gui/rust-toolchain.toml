@@ -1,0 +1,3 @@
+[toolchain]
+# gpui-kit needs a newer Rust than the default; this only applies inside gui/
+channel = "1.100.1"
