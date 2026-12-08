@@ -274,7 +274,7 @@ fn Hero(stats: Option<LiveStats>) -> impl IntoView {
                         src=format!("/static/terminal.jpg?v={}", fingerprint(SCREENSHOT_JPG))
                         width="1480"
                         height="900"
-                        alt="The tickstream terminal: a screener of 20 crypto pairs with sparklines next to a live BTC/USDT candlestick chart with volume"
+                        alt="The tickstream terminal: a screener of 20 crypto pairs, a live BTC/USDT candlestick chart, CVD for Binance, Bybit and OKX, the cross-exchange spread, the tape and large trades"
                     />
                 </div>
                 {stats.map(|s| view! { <StatsBand stats=s /> })}
