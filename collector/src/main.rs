@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use sqlx::PgPool;
-use tokio::time::timeout;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 mod backfill;
@@ -28,6 +27,9 @@ use writer::{Record, Writer};
 /// A single trade worth at least this many USDT is saved as a "large trade".
 /// Change with TICKSTREAM_LARGE_USD.
 const LARGE_TRADE_USD: i64 = 50_000;
+
+/// No message at all for this long = the connection is dead, reconnect.
+const SILENCE_LIMIT: Duration = Duration::from_secs(30);
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -205,6 +207,11 @@ async fn run_stream<E: Exchange>(
             .unwrap_or(LARGE_TRADE_USD),
     );
 
+    // When did the exchange last send anything? Checked every second (see flush_timer).
+    // Note: a `timeout(…, ws.next())` inside select! would NOT work here — the other timers
+    // fire every second, and each loop round would start a fresh 30-second timeout.
+    let mut last_message = tokio::time::Instant::now();
+
     loop {
         // select! = wait for whichever happens FIRST: the ping timer, or the next message
         tokio::select! {
@@ -215,6 +222,10 @@ async fn run_stream<E: Exchange>(
             }
 
             _ = flush_timer.tick() => {
+                // A connection can die silently (network change, sleep). Silence = dead.
+                if last_message.elapsed() > SILENCE_LIMIT {
+                    anyhow::bail!("no message for {}s", SILENCE_LIMIT.as_secs());
+                }
                 // Close candles that ended more than 1s ago (1s grace for trades still on their way)
                 let before = chrono::Utc::now().timestamp() - 1;
                 for (symbol, builder) in builders.iter_mut() {
@@ -230,12 +241,11 @@ async fn run_stream<E: Exchange>(
                 (trades_seen, candles_made) = (0, 0);
             }
 
-            next = timeout(Duration::from_secs(30), ws.next()) => {
-                // Wait at most 30s for the next message; silence means the connection is dead
+            next = ws.next() => {
+                last_message = tokio::time::Instant::now();
                 let msg = match next {
-                    Ok(Some(msg)) => msg?,     // got a message (or a read error)
-                    Ok(None) => return Ok(()), // stream ended
-                    Err(_) => anyhow::bail!("no message for 30s"),
+                    Some(msg) => msg?,      // got a message (or a read error)
+                    None => return Ok(()), // stream ended
                 };
 
                 match msg {

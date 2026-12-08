@@ -1,5 +1,8 @@
-//! tickstream API: serves the collected market data over HTTP (history) and
-//! WebSocket (live). Every app — web, desktop, mobile — talks to this, never to the database.
+//! tickstream server: the public website, the web app and the API in one program.
+//! Every app — web, desktop, mobile — talks to the API, never to the database.
+//!
+//!   GET /                                              home page (server-rendered HTML)
+//!   GET /app/                                          the web app (files built by trunk)
 //!
 //!   GET /api/health
 //!   GET /api/markets                                   pairs + latest numbers
@@ -10,6 +13,7 @@
 //!   GET /api/large-trades?symbol=BTCUSDT
 //!   WS  /api/live?exchange=binance&symbol=BTCUSDT      new 1-second candles (both optional)
 
+mod home;
 mod live;
 mod queries;
 
@@ -25,6 +29,7 @@ use tickstream_types::{
     Candle, CvdPoint, EXCHANGES, LargeTrade, Markets, Spark, SpreadPoint, Timeframe,
 };
 use tower_http::cors::CorsLayer;
+use tower_http::services::{ServeDir, ServeFile};
 
 /// Shared by every request. Clone is cheap: PgPool and the broadcast Sender are handles.
 #[derive(Clone)]
@@ -47,7 +52,15 @@ async fn main() -> anyhow::Result<()> {
         pool,
     };
 
+    // The web app's files, built with: cd web && trunk build --release --public-url /app/
+    let web_dir = std::env::var("TICKSTREAM_WEB_DIR").unwrap_or_else(|_| "web/dist".to_string());
+    let web_app = ServeDir::new(&web_dir).fallback(ServeFile::new(format!("{web_dir}/index.html")));
+
     let app = Router::new()
+        .route("/", get(home::page))
+        .route("/static/home.css", get(home::css))
+        .route("/static/terminal.jpg", get(home::screenshot))
+        .nest_service("/app", web_app)
         .route("/api/health", get(|| async { "ok" }))
         .route("/api/markets", get(markets))
         .route("/api/candles", get(candles))

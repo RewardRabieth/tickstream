@@ -8,6 +8,9 @@ COPY Cargo.toml Cargo.lock ./
 COPY collector ./collector
 COPY api ./api
 COPY types ./types
+COPY site ./site
+COPY chart-core ./chart-core
+COPY web ./web
 RUN cargo build --release -p tickstream-collector -p tickstream-api
 
 # ---- Stage 2: run (small image with only what the programs need) ----

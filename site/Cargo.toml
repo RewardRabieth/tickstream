@@ -1,0 +1,9 @@
+[package]
+name = "tickstream-site"
+description = "The public website (home page), written as Leptos components and rendered to HTML on the server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+# "ssr" = render components to HTML text on the server (no WebAssembly needed for this page)
+leptos = { version = "0.8", features = ["ssr"] }

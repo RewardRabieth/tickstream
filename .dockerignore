@@ -4,3 +4,4 @@ target
 .DS_Store
 gui
 docs
+web/dist

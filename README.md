@@ -77,9 +77,20 @@ cargo run -- history 30   # 30 days
 | `types/` | data types shared by the API and every app (compiles to WebAssembly too) |
 | `chart-core/` | chart math: scales, zoom/pan, axis ticks, live merge (tested, no drawing code) |
 | `web/` | the web app: Leptos + WebAssembly, chart drawn on a canvas |
+| `site/` | the public home page: Leptos components rendered to HTML by the server |
 | `gui/` | native desktop dashboard (separate, needs a newer Rust) |
 
 `cargo run` in the main folder still starts the collector.
+
+## One server for everything
+
+`tickstream-api` serves the whole product on one address:
+
+| Path | What |
+|---|---|
+| `/` | home page (Rust components from `site/`, rendered on the server, with live numbers) |
+| `/app/` | the web app (build it first: `cd web && trunk build --release --public-url /app/`) |
+| `/api/...` | the API below |
 
 ## API (`api/`)
 

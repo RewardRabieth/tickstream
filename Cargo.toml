@@ -3,10 +3,11 @@
 #   api        - serves the data over HTTP + WebSocket            (binary: tickstream-api)
 #   types      - data types shared by the server and the apps     (library)
 #   chart-core - chart math: scales, zoom/pan, ticks, live merge   (library)
-#   web        - the web app (Leptos, WebAssembly; build with trunk) 
+#   web        - the web app (Leptos, WebAssembly; build with trunk)
+#   site       - the public home page (Leptos components rendered on the server)
 # gui/ (the desktop app) stays outside for now: it needs a newer Rust toolchain.
 [workspace]
-members = ["collector", "api", "types", "chart-core", "web"]
+members = ["collector", "api", "types", "chart-core", "web", "site"]
 exclude = ["gui"]
 default-members = ["collector"] # plain `cargo run` = the collector, like before
 resolver = "3"
