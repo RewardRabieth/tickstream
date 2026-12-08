@@ -14,6 +14,7 @@ mod db;
 mod exchange;
 mod gaps;
 mod history;
+mod markets;
 mod okx;
 
 use binance::Binance;
@@ -21,9 +22,6 @@ use bybit::Bybit;
 use candle::CandleBuilder;
 use exchange::Exchange;
 use okx::Okx;
-
-/// The pairs to collect on every exchange. Add or remove symbols here.
-const SYMBOLS: &[&str] = &["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"];
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -39,28 +37,51 @@ async fn main() -> anyhow::Result<()> {
     // One HTTP client for all REST calls (it reuses connections, like the PgPool)
     let http = reqwest::Client::new();
 
-    // Commands: `cargo run -- gaps` / `cargo run -- repair` do one job and stop.
-    // No command → collect forever.
-    match std::env::args().nth(1).as_deref() {
+    let command = std::env::args().nth(1);
+
+    // These two don't need the pair list
+    match command.as_deref() {
         Some("gaps") => return gaps::report(&pool, 24).await,
         Some("repair") => return gaps::repair(&pool, &http, 24).await,
+        _ => {}
+    }
+
+    // Which pairs? Ask the exchanges (TICKSTREAM_PAIRS = how many, default 20)
+    let symbols = choose_symbols(&pool, &http).await?;
+    println!("[markets] {} pairs: {}", symbols.len(), symbols.join(", "));
+
+    match command.as_deref() {
+        // `cargo run -- markets` → just show the list and stop
+        Some("markets") => return Ok(()),
         Some("history") => {
             // `cargo run -- history 30` → 30 days of 1-minute candles (default 7)
-            let days = std::env::args().nth(2).and_then(|d| d.parse().ok()).unwrap_or(7);
-            return history::sync(&pool, &http, SYMBOLS, days).await;
+            let days = std::env::args()
+                .nth(2)
+                .and_then(|d| d.parse().ok())
+                .unwrap_or(7);
+            return history::sync(&pool, &http, symbols, days).await;
         }
-        Some(other) => anyhow::bail!("unknown command '{other}' (use: gaps, repair, history, or nothing)"),
+        Some(other) => {
+            anyhow::bail!(
+                "unknown command '{other}' (use: gaps, repair, markets, history, or nothing)"
+            )
+        }
         None => {}
     }
 
     // Each exchange runs as its own task, at the same time.
     // .clone() on PgPool / reqwest::Client is cheap: it's a new handle to the same pool.
     // In the background: keep 7 days of 1-minute history up to date (for 5m/15m/1h charts)
-    tokio::spawn(history::sync_forever(pool.clone(), http.clone(), SYMBOLS, 7));
+    tokio::spawn(history::sync_forever(
+        pool.clone(),
+        http.clone(),
+        symbols,
+        7,
+    ));
 
-    let binance = tokio::spawn(collect(Binance, pool.clone(), http.clone()));
-    let bybit = tokio::spawn(collect(Bybit, pool.clone(), http.clone()));
-    let okx = tokio::spawn(collect(Okx, pool.clone(), http.clone()));
+    let binance = tokio::spawn(collect(Binance, pool.clone(), http.clone(), symbols));
+    let bybit = tokio::spawn(collect(Bybit, pool.clone(), http.clone(), symbols));
+    let okx = tokio::spawn(collect(Okx, pool.clone(), http.clone(), symbols));
 
     // collect() never returns, so this waits forever (until ctrl-c)
     let _ = tokio::join!(binance, bybit, okx);
@@ -69,14 +90,28 @@ async fn main() -> anyhow::Result<()> {
 
 /// Collect candles from one exchange forever, reconnecting when needed.
 /// `E: Exchange` means "works for ANY type that implements the Exchange trait".
-async fn collect<E: Exchange>(exchange: E, pool: PgPool, http: reqwest::Client) {
+async fn collect<E: Exchange>(
+    exchange: E,
+    pool: PgPool,
+    http: reqwest::Client,
+    symbols: &'static [&'static str],
+) {
     let name = exchange.name();
     // One candle builder per symbol. Kept outside the connection so they survive reconnects.
     let mut builders: HashMap<String, CandleBuilder> = HashMap::new();
     let mut backoff = Duration::from_secs(1);
 
     loop {
-        match run_stream(&exchange, &pool, &http, &mut builders, &mut backoff).await {
+        match run_stream(
+            &exchange,
+            &pool,
+            &http,
+            symbols,
+            &mut builders,
+            &mut backoff,
+        )
+        .await
+        {
             Ok(()) => println!("[{name}] connection closed by server"),
             Err(e) => eprintln!("[{name}] connection error: {e}"),
         }
@@ -91,28 +126,25 @@ async fn run_stream<E: Exchange>(
     exchange: &E,
     pool: &PgPool,
     http: &reqwest::Client,
+    symbols: &[&str],
     builders: &mut HashMap<String, CandleBuilder>,
     backoff: &mut Duration,
 ) -> anyhow::Result<()> {
     let name = exchange.name();
-    let url = exchange.ws_url(SYMBOLS);
+    let url = exchange.ws_url(symbols);
     let (mut ws, _response) = connect_async(url.as_str()).await?;
 
     // Some exchanges (Bybit) need us to say which symbols we want
-    for m in exchange.subscribe_messages(SYMBOLS) {
+    for m in exchange.subscribe_messages(symbols) {
         ws.send(Message::Text(m.into())).await?;
     }
-    println!(
-        "[{name}] connected, {} symbols: {}",
-        SYMBOLS.len(),
-        SYMBOLS.join(", ")
-    );
+    println!("[{name}] connected, {} symbols", symbols.len());
     *backoff = Duration::from_secs(1); // connected fine, so reset the wait time
 
     // Fill the hole since our last saved candle with REAL data (only where the exchange offers it).
     // Live trades wait in the connection's buffer meanwhile, so nothing is lost.
     if exchange.has_1s_history() {
-        for symbol in SYMBOLS {
+        for symbol in symbols {
             match backfill::backfill_symbol(http, pool, symbol).await {
                 Ok(n) => println!("[{name}] backfilled {n} candles for {symbol}"),
                 Err(e) => eprintln!("[{name}] backfill failed for {symbol}: {e}"),
@@ -174,4 +206,40 @@ async fn run_stream<E: Exchange>(
             }
         }
     }
+}
+
+/// Pick the pairs: ask the exchanges; if that fails, use last time's list; if there is none, the core 5.
+/// Returns `&'static` so every task can share the list for the whole run.
+async fn choose_symbols(
+    pool: &PgPool,
+    http: &reqwest::Client,
+) -> anyhow::Result<&'static [&'static str]> {
+    let top_n = std::env::var("TICKSTREAM_PAIRS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(20);
+
+    let list = match markets::discover(http, top_n).await {
+        Ok(list) => {
+            markets::save(pool, &list).await?;
+            list
+        }
+        Err(e) => {
+            eprintln!("[markets] could not ask the exchanges ({e}); using the saved list");
+            let saved = markets::load(pool).await?;
+            if saved.is_empty() {
+                markets::CORE.iter().map(|s| s.to_string()).collect()
+            } else {
+                saved
+            }
+        }
+    };
+
+    // Box::leak: keep this data alive until the program ends and get a &'static to it.
+    // Fine here because we do it exactly once at startup.
+    let names: Vec<&'static str> = list
+        .into_iter()
+        .map(|s| &*Box::leak(s.into_boxed_str()))
+        .collect();
+    Ok(Box::leak(names.into_boxed_slice()))
 }

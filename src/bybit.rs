@@ -40,13 +40,18 @@ impl Exchange for Bybit {
 
     /// Bybit wants us to ask for the symbols after connecting:
     /// {"op":"subscribe","args":["publicTrade.BTCUSDT","publicTrade.ETHUSDT"]}
+    /// Bybit spot accepts at most 10 topics per message, so send them in chunks of 10.
     fn subscribe_messages(&self, symbols: &[&str]) -> Vec<String> {
-        let topics: Vec<String> = symbols
-            .iter()
-            .map(|s| format!("publicTrade.{}", s.to_uppercase()))
-            .collect();
-        let msg = serde_json::json!({ "op": "subscribe", "args": topics });
-        vec![msg.to_string()]
+        symbols
+            .chunks(10)
+            .map(|chunk| {
+                let topics: Vec<String> = chunk
+                    .iter()
+                    .map(|s| format!("publicTrade.{}", s.to_uppercase()))
+                    .collect();
+                serde_json::json!({ "op": "subscribe", "args": topics }).to_string()
+            })
+            .collect()
     }
 
     /// Bybit closes connections that stay quiet, so we say "ping" every 20s.
@@ -87,6 +92,15 @@ mod tests {
         assert_eq!(trades[0].id, 11);
         assert_eq!(trades[1].id, 12);
         assert_eq!(trades[1].price.to_string(), "100.5");
+    }
+
+    #[test]
+    fn subscribes_in_chunks_of_ten() {
+        let symbols: Vec<String> = (0..25).map(|i| format!("C{i}USDT")).collect();
+        let refs: Vec<&str> = symbols.iter().map(|s| s.as_str()).collect();
+        let messages = Bybit.subscribe_messages(&refs);
+        assert_eq!(messages.len(), 3); // 10 + 10 + 5
+        assert!(messages[2].contains("publicTrade.C24USDT"));
     }
 
     #[test]

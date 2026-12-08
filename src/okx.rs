@@ -50,13 +50,18 @@ impl Exchange for Okx {
     }
 
     /// {"op":"subscribe","args":[{"channel":"trades","instId":"BTC-USDT"}, ...]}
+    /// Sent in chunks of 10 too, to keep each message small.
     fn subscribe_messages(&self, symbols: &[&str]) -> Vec<String> {
-        let args: Vec<serde_json::Value> = symbols
-            .iter()
-            .map(|s| serde_json::json!({ "channel": "trades", "instId": to_okx_symbol(s) }))
-            .collect();
-        let msg = serde_json::json!({ "op": "subscribe", "args": args });
-        vec![msg.to_string()]
+        symbols
+            .chunks(10)
+            .map(|chunk| {
+                let args: Vec<serde_json::Value> = chunk
+                    .iter()
+                    .map(|s| serde_json::json!({ "channel": "trades", "instId": to_okx_symbol(s) }))
+                    .collect();
+                serde_json::json!({ "op": "subscribe", "args": args }).to_string()
+            })
+            .collect()
     }
 
     /// OKX closes connections after 30s without traffic; its ping is the plain word "ping".

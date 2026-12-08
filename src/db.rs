@@ -73,6 +73,13 @@ pub async fn init(pool: &PgPool) -> anyhow::Result<()> {
 
         SELECT create_hypertable('candles_1s', by_range('ts'), if_not_exists => TRUE);
 
+        -- The pairs being collected (chosen at startup, see markets.rs). The dashboard reads this.
+        CREATE TABLE IF NOT EXISTS markets (
+            symbol     TEXT        PRIMARY KEY,
+            rank       INTEGER     NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL
+        );
+
         -- 1-minute history downloaded from the exchanges' REST APIs (see history.rs)
         CREATE TABLE IF NOT EXISTS klines_1m (
             exchange TEXT        NOT NULL,
