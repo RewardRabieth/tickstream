@@ -26,3 +26,5 @@ tower-http = { version = "0.6", features = ["cors", "fs"] }
 # for examples/live.rs, a tiny WebSocket client to try the live feed
 futures-util = "0.3.34"
 tokio-tungstenite = "0.30.0"
+# for examples/set_password.rs: type a password without it showing on screen
+rpassword = "7.5"
