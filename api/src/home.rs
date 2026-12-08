@@ -42,6 +42,22 @@ async fn live_stats(pool: &sqlx::PgPool) -> sqlx::Result<LiveStats> {
 
 /// The URL contains the file's fingerprint (`?v=…`), so caching "forever" is safe:
 /// a changed file gets a new URL.
+/// GET /terms
+pub async fn terms(State(s): State<AppState>, jar: CookieJar) -> impl IntoResponse {
+    let user = crate::auth::current_user(&s.pool, &jar)
+        .await
+        .map(|me| me.email);
+    Html(tickstream_site::render_terms(user))
+}
+
+/// GET /privacy
+pub async fn privacy(State(s): State<AppState>, jar: CookieJar) -> impl IntoResponse {
+    let user = crate::auth::current_user(&s.pool, &jar)
+        .await
+        .map(|me| me.email);
+    Html(tickstream_site::render_privacy(user))
+}
+
 pub async fn css() -> impl IntoResponse {
     (
         [

@@ -57,12 +57,15 @@ async fn main() -> anyhow::Result<()> {
 
     let pool = PgPool::connect(&db_url).await?;
     auth::init(&pool).await?;
+    auth::start_session_cleanup(pool.clone());
+    // Set TICKSTREAM_TRUST_PROXY=1 only behind our own proxy (Caddy), which sets X-Forwarded-For
+    let limits = std::sync::Arc::new(limit::Limits::new(
+        std::env::var("TICKSTREAM_TRUST_PROXY").is_ok_and(|v| v == "1"),
+    ));
+    limit::Limits::start_sweeper(limits.clone());
     let state = AppState {
         secure_cookies: std::env::var("TICKSTREAM_SECURE_COOKIES").is_ok_and(|v| v == "1"),
-        // Set TICKSTREAM_TRUST_PROXY=1 only behind our own proxy (Caddy), which sets X-Forwarded-For
-        limits: std::sync::Arc::new(limit::Limits::new(
-            std::env::var("TICKSTREAM_TRUST_PROXY").is_ok_and(|v| v == "1"),
-        )),
+        limits,
         feed: live::start(pool.clone()),
         pool,
     };
@@ -75,6 +78,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/", get(home::page))
         .route("/static/home.css", get(home::css))
         .route("/static/terminal.jpg", get(home::screenshot))
+        .route("/terms", get(home::terms))
+        .route("/privacy", get(home::privacy))
         .route("/register", get(auth::register_page).post(auth::register))
         .route("/login", get(auth::login_page).post(auth::login))
         .route("/logout", post(auth::logout))

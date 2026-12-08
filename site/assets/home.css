@@ -184,3 +184,18 @@
                 border-radius: 8px; padding: 10px 12px; font-size: 14px; margin-bottom: 16px; }
   .switch { margin-top: 20px; color: var(--muted); font-size: 14px; text-align: center; }
   .switch a { color: var(--accent); }
+
+  /* ---- legal pages ---- */
+  .legal { padding: 56px 0 80px; }
+  .legal h1 { font-size: 40px; letter-spacing: -.03em; margin-top: 16px; }
+  .legal .updated { color: var(--faint); font-size: 14px; margin: 6px 0 32px; }
+  .legal h2 { font-size: 20px; margin: 36px 0 10px; letter-spacing: -.01em; }
+  .legal h3 { font-size: 16px; margin: 20px 0 8px; color: var(--text); }
+  .legal p, .legal li { color: var(--muted); font-size: 16px; line-height: 1.7; }
+  .legal p { margin-bottom: 12px; }
+  .legal ul { padding-left: 22px; margin-bottom: 12px; }
+  .legal li { margin-bottom: 6px; }
+  .legal b { color: var(--text); font-weight: 600; }
+  .legal code { font: 14px var(--mono); color: var(--text); background: var(--panel); padding: 1px 5px; border-radius: 4px; }
+  .consent { color: var(--faint); font-size: 13px; margin-top: 16px; text-align: center; }
+  .consent a { color: var(--muted); text-decoration: underline; }

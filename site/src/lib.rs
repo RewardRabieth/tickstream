@@ -6,6 +6,9 @@
 
 use leptos::prelude::*;
 
+mod legal;
+pub use legal::{BUSINESS, render_privacy, render_terms};
+
 /// The page's styles (browsers only understand CSS for styling), and the screenshot.
 pub const CSS: &str = include_str!("../assets/home.css");
 pub const SCREENSHOT_JPG: &[u8] = include_bytes!("../assets/terminal.jpg");
@@ -428,8 +431,9 @@ fn Footer() -> impl IntoView {
                 <span class="logo"><i></i>"tickstream"</span>
                 <span class="links">
                     <a href="/app/">"Terminal"</a>
-                    <a href="#pricing">"Pricing"</a>
-                    <span class="faint">"Terms · Privacy (coming soon)"</span>
+                    <a href="/#pricing">"Pricing"</a>
+                    <a href="/terms">"Terms"</a>
+                    <a href="/privacy">"Privacy"</a>
                 </span>
                 <span class="faint">"Market data from Binance, Bybit and OKX. Not financial advice."</span>
             </div>
@@ -471,6 +475,12 @@ fn Auth(page: AuthPage, error: Option<String>, email: String) -> impl IntoView {
                         {if register { "Create account" } else { "Log in" }}
                     </button>
                 </form>
+                {register.then(|| view! {
+                    <p class="consent">
+                        "By creating an account you agree to the "
+                        <a href="/terms">"Terms of Service"</a>" and "<a href="/privacy">"Privacy Policy"</a>"."
+                    </p>
+                })}
                 <p class="switch">
                     {if register {
                         view! { "Already have an account? " <a href="/login">"Log in"</a> }.into_any()
@@ -519,6 +529,22 @@ mod tests {
             "/static/home.css?v={}",
             fingerprint(CSS.as_bytes())
         )));
+    }
+
+    #[test]
+    fn legal_pages() {
+        let terms = render_terms(None);
+        assert!(terms.contains("Terms of Service") && terms.contains("Not financial advice"));
+        let privacy = render_privacy(Some("ann@example.com".into()));
+        assert!(privacy.contains("ts_session") && privacy.contains("ann@example.com"));
+        // the draft banner shows exactly while placeholders remain
+        assert_eq!(
+            privacy.contains("Draft — not yet reviewed"),
+            BUSINESS.is_draft()
+        );
+        // sign-up links to both
+        let register = render_auth(AuthPage::Register, None, "");
+        assert!(register.contains(r#"href="/terms""#) && register.contains(r#"href="/privacy""#));
     }
 
     #[test]

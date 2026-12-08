@@ -44,6 +44,20 @@ impl Limiter {
         self.hit_at(key, Instant::now());
     }
 
+    /// Drop every key whose window is over. Run regularly, so addresses aren't kept
+    /// longer than needed (the Privacy Policy promises about an hour at most).
+    pub fn forget_expired(&self) {
+        self.forget_expired_at(Instant::now());
+    }
+
+    fn forget_expired_at(&self, now: Instant) {
+        let window = self.window;
+        self.buckets
+            .lock()
+            .expect("limiter lock")
+            .retain(|_, b| now < b.since + window);
+    }
+
     /// Forget a key (e.g. after a successful login).
     pub fn reset(&self, key: &str) {
         self.buckets.lock().expect("limiter lock").remove(key);
@@ -60,11 +74,10 @@ impl Limiter {
     }
 
     fn hit_at(&self, key: &str, now: Instant) {
-        let mut buckets = self.buckets.lock().expect("limiter lock");
-        if buckets.len() > CLEANUP_ABOVE {
-            let window = self.window;
-            buckets.retain(|_, b| now < b.since + window);
+        if self.buckets.lock().expect("limiter lock").len() > CLEANUP_ABOVE {
+            self.forget_expired_at(now); // under attack: don't wait for the regular sweep
         }
+        let mut buckets = self.buckets.lock().expect("limiter lock");
         let bucket = buckets.entry(key.to_string()).or_insert(Bucket {
             count: 0,
             since: now,
@@ -101,6 +114,19 @@ impl Limits {
     }
 
     /// The visitor's IP address.
+    /// Every 5 minutes, forget attempts whose window is over.
+    pub fn start_sweeper(limits: std::sync::Arc<Limits>) {
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(Duration::from_secs(5 * 60));
+            loop {
+                every.tick().await;
+                limits.login_ip.forget_expired();
+                limits.login_email.forget_expired();
+                limits.register_ip.forget_expired();
+            }
+        });
+    }
+
     pub fn client_ip(&self, peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
         if self.trust_proxy {
             // The LAST entry is the one our proxy added; earlier ones the visitor can fake
@@ -144,6 +170,17 @@ mod tests {
         assert!(limiter.check_at("ip", t0 + Duration::from_secs(60)).is_ok());
         limiter.hit_at("ip", t0 + Duration::from_secs(61)); // new window starts at 1
         assert!(limiter.check_at("ip", t0 + Duration::from_secs(62)).is_ok());
+    }
+
+    #[test]
+    fn expired_keys_are_forgotten() {
+        let limiter = Limiter::new(5, Duration::from_secs(60));
+        let t0 = Instant::now();
+        limiter.hit_at("1.2.3.4", t0);
+        limiter.forget_expired_at(t0 + Duration::from_secs(30));
+        assert_eq!(limiter.buckets.lock().unwrap().len(), 1); // still in its window
+        limiter.forget_expired_at(t0 + Duration::from_secs(60));
+        assert!(limiter.buckets.lock().unwrap().is_empty());
     }
 
     #[test]

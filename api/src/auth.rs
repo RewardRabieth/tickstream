@@ -55,6 +55,22 @@ pub async fn init(pool: &PgPool) -> sqlx::Result<()> {
     Ok(())
 }
 
+/// Every hour, delete sessions that have expired (the Privacy Policy promises this).
+pub fn start_session_cleanup(pool: PgPool) {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
+        loop {
+            every.tick().await;
+            if let Err(e) = sqlx::query("DELETE FROM sessions WHERE expires_at < now()")
+                .execute(&pool)
+                .await
+            {
+                eprintln!("[auth] session cleanup failed: {e}");
+            }
+        }
+    });
+}
+
 // ------------------------------------------------------------------ who is logged in
 
 /// The logged-in user, if the request carries a valid session cookie.
