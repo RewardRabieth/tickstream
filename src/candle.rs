@@ -52,50 +52,47 @@ impl Candle {
 
         self.trades += 1;
     }
-
-
-
 }
 
-pub struct CandleBuilder{
+pub struct CandleBuilder {
     current: Option<Candle>,
-    last_id:u64,
+    last_id: u64,
 }
 
-impl CandleBuilder{
-    pub fn new()->Self{
-CandleBuilder { current: None, last_id: 0 }
-
+impl CandleBuilder {
+    pub fn new() -> Self {
+        CandleBuilder {
+            current: None,
+            last_id: 0,
+        }
     }
 
-    pub fn push(&mut self, trade:&Aggtrade)->Vec<Candle>{
-        let mut finished=Vec::new();
+    pub fn push(&mut self, trade: &Aggtrade) -> Vec<Candle> {
+        let mut finished = Vec::new();
 
-        if trade.agg_id<=self.last_id{
-            return  finished;
+        if trade.agg_id <= self.last_id {
+            return finished;
         }
-        self.last_id=trade.agg_id;
+        self.last_id = trade.agg_id;
 
-        let second=trade.trade_time/1000;
+        let second = trade.trade_time / 1000;
 
         match &mut self.current {
-            Some(candle) if candle.second==second=>candle.update(trade),
-            _=>{
-                if let Some(done)=self.current.take() {
-                    let prev_close=done.close;
-                    let mut missing =done.second+1;
+            Some(candle) if candle.second == second => candle.update(trade),
+            _ => {
+                if let Some(done) = self.current.take() {
+                    let prev_close = done.close;
+                    let mut missing = done.second + 1;
                     finished.push(done);
-                    while missing <second{
+                    while missing < second {
                         finished.push(Candle::empty(missing, prev_close));
-                        missing+=1;
-
+                        missing += 1;
                     }
                 }
-                self.current=Some(Candle::new(second, trade))
-            },
+                self.current = Some(Candle::new(second, trade))
+            }
         }
         finished
-
     }
 }
 
@@ -140,7 +137,6 @@ mod tests {
         assert_eq!(c.volume, Decimal::ZERO);
         assert_eq!(c.trades, 0);
     }
-
 
     #[test]
     fn builder_fills_gaps_and_skips_duplicates() {

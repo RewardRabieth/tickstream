@@ -1,65 +1,72 @@
+use std::time::Duration;
+
 use futures_util::StreamExt;
+use sqlx::PgPool;
+use tokio::time::timeout;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
+
 mod binance;
 mod candle;
+mod db;
 
-use candle::Candle;
+use candle::CandleBuilder;
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let url = "wss://stream.binance.com:9443/ws/btcusdt@aggTrade";
+    // Connect to TimescaleDB (Docker, port 5433)
+    let db_url = std::env::var("DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://postgres:secret@localhost:5433/tickstream".to_string());
+    let pool = PgPool::connect(&db_url).await?;
+    println!("connected to database");
 
+    let mut builder = CandleBuilder::new();
+    let mut backoff = Duration::from_secs(1);
+
+    // Run forever: if the connection ends or fails, wait and connect again
+    loop {
+        match run_stream(&pool, &mut builder, &mut backoff).await {
+            Ok(()) => println!("connection closed by server"),
+            Err(e) => eprintln!("connection error: {e}"),
+        }
+        println!("reconnecting in {}s ...", backoff.as_secs());
+        tokio::time::sleep(backoff).await;
+        backoff = (backoff * 2).min(Duration::from_secs(60));
+    }
+}
+
+/// Connect once and read messages until the connection ends or fails.
+async fn run_stream(
+    pool: &PgPool,
+    builder: &mut CandleBuilder,
+    backoff: &mut Duration,
+) -> anyhow::Result<()> {
+    let url = "wss://stream.binance.com:9443/ws/btcusdt@aggTrade";
     let (mut ws, _response) = connect_async(url).await?;
     println!("connected to {url}");
+    *backoff = Duration::from_secs(1); // connected fine, so reset the wait time
 
-    //the candle being built right now, None= no trades yet
-    let mut current: Option<Candle> = None;
-    let mut last_id: u64 = 0;
-    //a websocket stream of messages; read them one by one
-    while let Some(msg) = ws.next().await {
-        match msg? {
+    loop {
+        // Wait at most 30s for the next message; silence means the connection is dead
+        let msg = match timeout(Duration::from_secs(30), ws.next()).await {
+            Ok(Some(msg)) => msg?,                 // got a message (or a read error)
+            Ok(None) => return Ok(()),             // stream ended
+            Err(_) => anyhow::bail!("no message for 30s"),
+        };
+
+        match msg {
             Message::Text(text) => match serde_json::from_str::<binance::Aggtrade>(&text) {
                 Ok(trade) => {
-                    if trade.agg_id <= last_id {
-                        eprintln!("skipped duplicate trade id={}", trade.agg_id);
-                        continue;
-                    }
-                    last_id = trade.agg_id;
-                    let second = trade.trade_time / 1000;
-
-                    match &mut current {
-                        Some(candle) if candle.second == second => candle.update(&trade),
-
-                        _ => {
-                            if let Some(done) = current.take() {
-                                println!(
-                                    "{} second={} O={} H={} L={} C={} V={} trades={} ",
-                                    trade.symbol,
-                                    done.second,
-                                    done.open.normalize(),
-                                    done.high.normalize(),
-                                    done.low.normalize(),
-                                    done.close.normalize(),
-                                    done.volume.normalize(),
-                                    done.trades
-                                );
-                                let mut missing = done.second + 1;
-                                while missing < second {
-                                    let filler = Candle::empty(missing, done.close);
-                                    println!(
-                                        "{} second={} O={} H={} L={} C={} V={} trades={} (filled)",
-                                        trade.symbol,
-                                        filler.second,
-                                        filler.open.normalize(),
-                                        filler.high.normalize(),
-                                        filler.low.normalize(),
-                                        filler.close.normalize(),
-                                        filler.volume.normalize(),
-                                        filler.trades
-                                    );
-                                    missing += 1
-                                }
-                            }
-                            current = Some(Candle::new(second, &trade))
+                    for c in builder.push(&trade) {
+                        match db::save_candle(pool, "binance", &trade.symbol, &c).await {
+                            Ok(()) => println!(
+                                "saved {} second={} C={} V={} trades={}",
+                                trade.symbol,
+                                c.second,
+                                c.close.normalize(),
+                                c.volume.normalize(),
+                                c.trades
+                            ),
+                            Err(e) => eprintln!("could not save candle: {e}"),
                         }
                     }
                 }
@@ -67,11 +74,9 @@ async fn main() -> anyhow::Result<()> {
             },
             Message::Close(frame) => {
                 println!("server closed connection: {frame:?}");
-                break;
+                return Ok(());
             }
-
             _ => {}
         }
     }
-    Ok(())
 }
