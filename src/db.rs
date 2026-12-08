@@ -73,6 +73,21 @@ pub async fn init(pool: &PgPool) -> anyhow::Result<()> {
 
         SELECT create_hypertable('candles_1s', by_range('ts'), if_not_exists => TRUE);
 
+        -- 1-minute history downloaded from the exchanges' REST APIs (see history.rs)
+        CREATE TABLE IF NOT EXISTS klines_1m (
+            exchange TEXT        NOT NULL,
+            symbol   TEXT        NOT NULL,
+            ts       TIMESTAMPTZ NOT NULL,
+            open     NUMERIC     NOT NULL,
+            high     NUMERIC     NOT NULL,
+            low      NUMERIC     NOT NULL,
+            close    NUMERIC     NOT NULL,
+            volume   NUMERIC     NOT NULL,
+            trades   INTEGER     NOT NULL,
+            PRIMARY KEY (exchange, symbol, ts)
+        );
+        SELECT create_hypertable('klines_1m', by_range('ts'), if_not_exists => TRUE);
+
         -- 1-minute candles, built automatically by TimescaleDB from the 1-second ones
         CREATE MATERIALIZED VIEW IF NOT EXISTS candles_1m
         WITH (timescaledb.continuous) AS

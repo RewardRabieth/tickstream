@@ -13,6 +13,7 @@ mod candle;
 mod db;
 mod exchange;
 mod gaps;
+mod history;
 mod okx;
 
 use binance::Binance;
@@ -43,12 +44,20 @@ async fn main() -> anyhow::Result<()> {
     match std::env::args().nth(1).as_deref() {
         Some("gaps") => return gaps::report(&pool, 24).await,
         Some("repair") => return gaps::repair(&pool, &http, 24).await,
-        Some(other) => anyhow::bail!("unknown command '{other}' (use: gaps, repair, or nothing)"),
+        Some("history") => {
+            // `cargo run -- history 30` → 30 days of 1-minute candles (default 7)
+            let days = std::env::args().nth(2).and_then(|d| d.parse().ok()).unwrap_or(7);
+            return history::sync(&pool, &http, SYMBOLS, days).await;
+        }
+        Some(other) => anyhow::bail!("unknown command '{other}' (use: gaps, repair, history, or nothing)"),
         None => {}
     }
 
     // Each exchange runs as its own task, at the same time.
     // .clone() on PgPool / reqwest::Client is cheap: it's a new handle to the same pool.
+    // In the background: keep 7 days of 1-minute history up to date (for 5m/15m/1h charts)
+    tokio::spawn(history::sync_forever(pool.clone(), http.clone(), SYMBOLS, 7));
+
     let binance = tokio::spawn(collect(Binance, pool.clone(), http.clone()));
     let bybit = tokio::spawn(collect(Bybit, pool.clone(), http.clone()));
     let okx = tokio::spawn(collect(Okx, pool.clone(), http.clone()));
