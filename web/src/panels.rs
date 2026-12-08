@@ -5,7 +5,7 @@ use std::future::Future;
 use chrono::Local;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use tickstream_types::{Candle, CvdPoint, LargeTrade, Markets, SpreadPoint, Timeframe};
+use tickstream_types::{Candle, CvdPoint, LargeTrade, Markets, SpreadPoint, Timeframe, free};
 
 use crate::{api, exchange_name, format, sleep_ms, split_symbol};
 
@@ -92,18 +92,46 @@ fn up_down(v: f64) -> &'static str {
 
 // ------------------------------------------------------------------ CVD
 
+/// Free users: order flow only for the Free pairs, and 15 minutes late.
+fn allowed(pro: Signal<bool>, symbol: &str) -> bool {
+    pro.get_untracked() || free::symbol(symbol)
+}
+
+/// The panel's corner note: the window it shows, or the Free delay.
+fn window_note(pro: Signal<bool>, live: &'static str) -> impl Fn() -> &'static str {
+    move || {
+        if pro.get() {
+            live
+        } else {
+            "15 min delayed · live with Pro"
+        }
+    }
+}
+
+fn pro_only(text: &'static str) -> impl IntoView {
+    view! {
+        <div class="panel-empty locked-note">
+            <span><span class="pro-tag">"PRO"</span>" "{text}" "<a href="/#pricing">"See Pro"</a></span>
+        </div>
+    }
+}
+
 #[component]
-pub fn CvdPanel(symbol: RwSignal<String>) -> impl IntoView {
+pub fn CvdPanel(symbol: RwSignal<String>, pro: Signal<bool>) -> impl IntoView {
     let data = RwSignal::new(None::<Vec<CvdPoint>>);
-    poll(
-        symbol,
-        data,
-        10_000,
-        |sym| async move { api::cvd(&sym).await },
-    );
+    poll(symbol, data, 10_000, move |sym| async move {
+        if !allowed(pro, &sym) {
+            return Err("pro".to_string());
+        }
+        api::cvd(&sym).await
+    });
 
     let body = move || {
-        let base = split_symbol(&symbol.get()).0.to_string();
+        let sym = symbol.get();
+        if !pro.get() && !free::symbol(&sym) {
+            return pro_only("Order flow for this pair is in Pro.").into_any();
+        }
+        let base = split_symbol(&sym).0.to_string();
         match data.get() {
             None => view! { <div class="panel-empty">"Loading…"</div> }.into_any(),
             Some(points) if points.len() < 2 => {
@@ -139,7 +167,7 @@ pub fn CvdPanel(symbol: RwSignal<String>) -> impl IntoView {
 
     view! {
         <div class="panel cvd">
-            <div class="panel-title"><b>"CVD · buy − sell volume"</b><span>"last 30m · 10s steps"</span></div>
+            <div class="panel-title"><b>"CVD · buy − sell volume"</b><span>{window_note(pro, "last 30m · 10s steps")}</span></div>
             <div class="panel-body">{body}</div>
         </div>
     }
@@ -148,14 +176,18 @@ pub fn CvdPanel(symbol: RwSignal<String>) -> impl IntoView {
 // ------------------------------------------------------------------ spread
 
 #[component]
-pub fn SpreadPanel(symbol: RwSignal<String>, markets: RwSignal<Option<Markets>>) -> impl IntoView {
+pub fn SpreadPanel(
+    symbol: RwSignal<String>,
+    markets: RwSignal<Option<Markets>>,
+    pro: Signal<bool>,
+) -> impl IntoView {
     let data = RwSignal::new(None::<Vec<SpreadPoint>>);
-    poll(
-        symbol,
-        data,
-        2_000,
-        |sym| async move { api::spread(&sym).await },
-    );
+    poll(symbol, data, 2_000, move |sym| async move {
+        if !pro.get_untracked() {
+            return Err("pro".to_string());
+        }
+        api::spread(&sym).await
+    });
 
     // Binance's price, to express the spread in basis points (1 bp = 0.01%)
     let binance_price = move || {
@@ -169,6 +201,7 @@ pub fn SpreadPanel(symbol: RwSignal<String>, markets: RwSignal<Option<Markets>>)
     };
 
     let body = move || match (data.get(), binance_price()) {
+        _ if !pro.get() => pro_only("The live cross-exchange spread is in Pro.").into_any(),
         (Some(points), Some(price)) if points.len() >= 2 && price > 0.0 => {
             let bps = |dollars: f64| dollars / price * 10_000.0;
             let last = points.last().cloned().expect("checked above");
@@ -255,14 +288,23 @@ pub fn TapePanel(candles: RwSignal<Vec<Candle>>, timeframe: RwSignal<Timeframe>)
 // ------------------------------------------------------------------ large trades
 
 #[component]
-pub fn LargeTradesPanel(symbol: RwSignal<String>) -> impl IntoView {
+pub fn LargeTradesPanel(symbol: RwSignal<String>, pro: Signal<bool>) -> impl IntoView {
     let data = RwSignal::new(None::<Vec<LargeTrade>>);
-    poll(symbol, data, 3_000, |sym| async move {
+    poll(symbol, data, 3_000, move |sym| async move {
+        if !allowed(pro, &sym) {
+            return Err("pro".to_string());
+        }
         api::large_trades(&sym).await
     });
 
     let rows = move || {
         match data.get() {
+        _ if !pro.get() && !free::symbol(&symbol.get()) => view! {
+            <tr><td colspan="5" class="faint">
+                <span class="pro-tag">"PRO"</span>" Large trades for this pair are in Pro."
+            </td></tr>
+        }
+        .into_any(),
         None => view! { <tr><td colspan="5" class="faint">"Loading…"</td></tr> }.into_any(),
         Some(trades) if trades.is_empty() => {
             view! { <tr><td colspan="5" class="faint">"No trades of $50k+ in 24 hours"</td></tr> }.into_any()
@@ -293,7 +335,7 @@ pub fn LargeTradesPanel(symbol: RwSignal<String>) -> impl IntoView {
     };
     view! {
         <div class="panel large">
-            <div class="panel-title"><b>"Large trades"</b><span>"≥ $50k · 24h"</span></div>
+            <div class="panel-title"><b>"Large trades"</b><span>{window_note(pro, "≥ $50k · 24h")}</span></div>
             <div class="table-scroll">
                 <table>
                     <thead><tr><th>"Time"</th><th>"Venue"</th><th>"Side"</th><th>"Price"</th><th>"Size"</th></tr></thead>

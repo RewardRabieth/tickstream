@@ -178,6 +178,32 @@ pub struct Me {
     pub plan: String, // "free" or "pro"
 }
 
+impl Me {
+    pub fn is_pro(&self) -> bool {
+        self.plan == "pro"
+    }
+}
+
+/// What the Free plan includes (visitors without an account get the same).
+/// The server enforces these rules; the apps use them to show what's locked.
+pub mod free {
+    use super::Timeframe;
+
+    /// The pairs Free users can open.
+    pub const SYMBOLS: [&str; 5] = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"];
+    /// CVD and large trades reach Free users this many seconds late.
+    pub const DELAY_SECS: i64 = 15 * 60;
+
+    pub fn symbol(symbol: &str) -> bool {
+        SYMBOLS.contains(&symbol)
+    }
+
+    /// 1-second to 15-second candles are Pro.
+    pub fn timeframe(tf: Timeframe) -> bool {
+        tf.seconds() >= 60
+    }
+}
+
 /// The last 3 minutes of one pair's price, one value per second (for a sparkline).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Spark {
@@ -213,6 +239,17 @@ pub enum ServerMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn free_plan() {
+        assert!(free::symbol("BTCUSDT") && !free::symbol("PEPEUSDT"));
+        assert!(free::timeframe(Timeframe::M1) && !free::timeframe(Timeframe::S15));
+        let me = Me {
+            email: "a@b.co".into(),
+            plan: "pro".into(),
+        };
+        assert!(me.is_pro());
+    }
 
     #[test]
     fn timeframe_reads_and_writes_labels() {

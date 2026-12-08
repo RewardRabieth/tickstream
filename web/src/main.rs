@@ -13,7 +13,7 @@ use futures::StreamExt;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use tickstream_chart::{Viewport, merge_live};
-use tickstream_types::{Candle, EXCHANGES, Markets, Spark, Timeframe};
+use tickstream_types::{Candle, EXCHANGES, Markets, Me, Spark, Timeframe, free};
 
 use chart::Chart;
 
@@ -41,6 +41,16 @@ fn App() -> impl IntoView {
     let viewport = RwSignal::new(Viewport::latest(0, 90.0));
     let live = RwSignal::new(false); // is the WebSocket connected?
     let error = RwSignal::new(None::<String>);
+
+    // ---- who is using it, and what their plan includes
+    let me = RwSignal::new(None::<Me>); // None = not logged in (or not known yet)
+    spawn_local(async move { me.set(api::me().await) });
+    let pro = Signal::derive(move || me.with(|m| m.as_ref().is_some_and(Me::is_pro)));
+    // Is the chosen pair + timeframe outside the user's plan?
+    let locked = Memo::new(move |_| {
+        let in_free_plan = free::symbol(&symbol.get()) && free::timeframe(timeframe.get());
+        !in_free_plan && !pro.get()
+    });
 
     // Markets (prices, % change) every 2 seconds, sparklines every 5
     spawn_local(async move {
@@ -70,6 +80,7 @@ fn App() -> impl IntoView {
     let generation = Rc::new(Cell::new(0u64));
     Effect::new(move |_| {
         let (ex, sym, tf) = (exchange.get(), symbol.get(), timeframe.get());
+        let is_locked = locked.get();
         let my_gen = generation.get() + 1;
         generation.set(my_gen);
         let current = {
@@ -80,6 +91,9 @@ fn App() -> impl IntoView {
         candles.set(Vec::new());
         viewport.set(Viewport::latest(0, viewport.get_untracked().count));
         live.set(false);
+        if is_locked {
+            return; // not in the plan: the upgrade card is shown instead, nothing to load
+        }
 
         // 1) history, reloaded every 30 s to correct anything the live merge missed
         {
@@ -134,21 +148,23 @@ fn App() -> impl IntoView {
 
     view! {
         <div class="app">
-            <TopBar exchange timeframe live error />
+            <TopBar exchange timeframe live error me pro />
             <div class="main">
                 <div class="col-left">
-                    <Screener exchange symbol markets sparks />
+                    <Screener exchange symbol markets sparks pro />
                 </div>
                 <div class="col-center">
-                    <Chart candles viewport timeframe title badge />
+                    <Show when=move || !locked.get() fallback=move || view! { <Upgrade symbol timeframe me /> }>
+                        <Chart candles viewport timeframe title badge />
+                    </Show>
                     <div class="bottom">
-                        <panels::CvdPanel symbol />
-                        <panels::SpreadPanel symbol markets />
+                        <panels::CvdPanel symbol pro />
+                        <panels::SpreadPanel symbol markets pro />
                     </div>
                 </div>
                 <div class="col-right">
                     <panels::TapePanel candles timeframe />
-                    <panels::LargeTradesPanel symbol />
+                    <panels::LargeTradesPanel symbol pro />
                 </div>
             </div>
         </div>
@@ -161,6 +177,8 @@ fn TopBar(
     timeframe: RwSignal<Timeframe>,
     live: RwSignal<bool>,
     error: RwSignal<Option<String>>,
+    me: RwSignal<Option<Me>>,
+    pro: Signal<bool>,
 ) -> impl IntoView {
     let exchange_buttons = EXCHANGES
         .iter()
@@ -179,16 +197,17 @@ fn TopBar(
         .into_iter()
         .map(|tf| {
             view! {
-                <button class:active=move || timeframe.get() == tf on:click=move |_| timeframe.set(tf)>
+                <button
+                    class:active=move || timeframe.get() == tf
+                    class:locked=move || !pro.get() && !free::timeframe(tf)
+                    title=move || (!pro.get() && !free::timeframe(tf)).then_some("Pro")
+                    on:click=move |_| timeframe.set(tf)
+                >
                     {tf.label()}
                 </button>
             }
         })
         .collect_view();
-
-    // Ask once who is logged in. None = not yet known or logged out.
-    let me = RwSignal::new(None::<tickstream_types::Me>);
-    spawn_local(async move { me.set(api::me().await) });
 
     view! {
         <div class="topbar">
@@ -234,6 +253,7 @@ fn Screener(
     symbol: RwSignal<String>,
     markets: RwSignal<Option<Markets>>,
     sparks: RwSignal<Vec<Spark>>,
+    pro: Signal<bool>,
 ) -> impl IntoView {
     // Rows sorted by last-minute traded value on the selected exchange
     let rows = move || {
@@ -274,13 +294,17 @@ fn Screener(
                         let click_symbol = s.clone();
                         let selected_symbol = s.clone();
                         let spark_symbol = s.clone();
+                        let is_free = free::symbol(&s);
                         view! {
                             <div
                                 class="row"
                                 class:selected=move || symbol.get() == selected_symbol
                                 on:click=move |_| symbol.set(click_symbol.clone())
                             >
-                                <div class="name"><b>{base}</b><small>{quote}</small></div>
+                                <div class="name">
+                                    <b>{base}{move || (!pro.get() && !is_free).then(|| view! { <span class="pro-tag">"PRO"</span> })}</b>
+                                    <small>{quote}</small>
+                                </div>
                                 {move || sparkline(sparks.with(|sp| {
                                     sp.iter().find(|x| x.symbol == spark_symbol).map(|x| x.closes.clone()).unwrap_or_default()
                                 }), change >= 0.0)}
@@ -292,6 +316,41 @@ fn Screener(
                         }
                     }
                 />
+            </div>
+        </div>
+    }
+}
+
+/// Shown instead of the chart when the pair or timeframe isn't in the user's plan.
+#[component]
+fn Upgrade(
+    symbol: RwSignal<String>,
+    timeframe: RwSignal<Timeframe>,
+    me: RwSignal<Option<Me>>,
+) -> impl IntoView {
+    let heading = move || {
+        let s = symbol.get();
+        if !free::symbol(&s) {
+            let (base, quote) = split_symbol(&s);
+            format!("{base}/{quote} is a Pro pair")
+        } else {
+            format!("{} candles are a Pro feature", timeframe.get())
+        }
+    };
+    view! {
+        <div class="panel chart upgrade">
+            <div class="upgrade-card">
+                <span class="pro-tag big">"PRO"</span>
+                <h2>{heading}</h2>
+                <p>"Free includes BTC, ETH, SOL, BNB and XRP on 1-minute to 1-hour charts, with order flow 15 minutes delayed."</p>
+                <p>"Pro unlocks every pair, live 1-second candles, live CVD and large trades, and the cross-exchange spread."</p>
+                <div class="upgrade-actions">
+                    <a class="primary" href="/#pricing">"See Pro"</a>
+                    {move || me.get().is_none().then(|| view! { <a href="/register">"Sign up free"</a> })}
+                    <button on:click=move |_| { symbol.set("BTCUSDT".into()); timeframe.set(Timeframe::M15); }>
+                        "Back to BTC 15m"
+                    </button>
+                </div>
             </div>
         </div>
     }

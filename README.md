@@ -91,6 +91,7 @@ cargo run -- history 30   # 30 days
 | `/` | home page (Rust components from `site/`, rendered on the server, with live numbers) |
 | `/app/` | the web app (build it first: `cd web && trunk build --release`) |
 | `/register`, `/login`, `/logout` | accounts: Argon2-hashed passwords, HttpOnly session cookie (set `TICKSTREAM_SECURE_COOKIES=1` behind https). Attempt limits: 5 failed logins per account and 10 per IP per 15 min, 5 sign-ups per IP per hour (set `TICKSTREAM_TRUST_PROXY=1` behind a proxy that sets `X-Forwarded-For`) |
+| Plans | Free (and visitors): BTC, ETH, SOL, BNB, XRP on 1m–1h, CVD and large trades 15 min delayed. Pro: everything live. Rules in `types` (`free::`), enforced by the API (403 `pro_required`) |
 | `/api/...` | the API below |
 
 ## API (`api/`)

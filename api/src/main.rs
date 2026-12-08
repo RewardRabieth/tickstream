@@ -27,10 +27,11 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use axum_extra::extract::CookieJar;
 use serde::Deserialize;
 use sqlx::PgPool;
 use tickstream_types::{
-    Candle, CvdPoint, EXCHANGES, LargeTrade, Markets, Spark, SpreadPoint, Timeframe,
+    Candle, CvdPoint, EXCHANGES, LargeTrade, Markets, Spark, SpreadPoint, Timeframe, free,
 };
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
@@ -115,6 +116,7 @@ struct CandleParams {
 
 async fn candles(
     State(s): State<AppState>,
+    jar: CookieJar,
     Query(p): Query<CandleParams>,
 ) -> Result<Json<Vec<Candle>>, ApiError> {
     let exchange = check_exchange(&p.exchange)?;
@@ -124,6 +126,13 @@ async fn candles(
             .unwrap_or("1m")
             .parse()
             .map_err(ApiError::BadRequest)?;
+    // Check the plan only when needed (it costs a database lookup)
+    let in_free_plan = free::symbol(symbol) && free::timeframe(tf);
+    if !in_free_plan && !is_pro(&s, &jar).await {
+        return Err(ApiError::ProRequired(
+            "this pair or timeframe needs Pro (Free: BTC, ETH, SOL, BNB, XRP on 1m and up)",
+        ));
+    }
     Ok(Json(queries::candles(&s.pool, exchange, symbol, tf).await?))
 }
 
@@ -151,34 +160,48 @@ struct SymbolParam {
 
 async fn spread(
     State(s): State<AppState>,
+    jar: CookieJar,
     Query(p): Query<SymbolParam>,
 ) -> Result<Json<Vec<SpreadPoint>>, ApiError> {
     let symbol = check_symbol(&p.symbol)?;
+    if !is_pro(&s, &jar).await {
+        return Err(ApiError::ProRequired("the cross-exchange spread needs Pro"));
+    }
     Ok(Json(queries::spread(&s.pool, symbol).await?))
 }
 
 async fn cvd(
     State(s): State<AppState>,
+    jar: CookieJar,
     Query(p): Query<SymbolParam>,
 ) -> Result<Json<Vec<CvdPoint>>, ApiError> {
     let symbol = check_symbol(&p.symbol)?;
-    Ok(Json(queries::cvd(&s.pool, symbol).await?))
+    let delay = free_tier_check(&s, &jar, symbol).await?;
+    Ok(Json(queries::cvd(&s.pool, symbol, delay).await?))
 }
 
 async fn large_trades(
     State(s): State<AppState>,
+    jar: CookieJar,
     Query(p): Query<SymbolParam>,
 ) -> Result<Json<Vec<LargeTrade>>, ApiError> {
     let symbol = check_symbol(&p.symbol)?;
-    Ok(Json(queries::large_trades(&s.pool, symbol).await?))
+    let delay = free_tier_check(&s, &jar, symbol).await?;
+    Ok(Json(queries::large_trades(&s.pool, symbol, delay).await?))
 }
 
 /// Upgrade the HTTP request to a WebSocket, then stream candles to it.
 async fn live_feed(
     ws: WebSocketUpgrade,
     State(s): State<AppState>,
+    jar: CookieJar,
     Query(filter): Query<live::Filter>,
 ) -> Result<Response, ApiError> {
+    // Free: live candles only for the Free pairs (so a symbol must be given)
+    let free_pair = filter.symbol.as_deref().is_some_and(free::symbol);
+    if !free_pair && !is_pro(&s, &jar).await {
+        return Err(ApiError::ProRequired("live data for this pair needs Pro"));
+    }
     if let Some(e) = &filter.exchange {
         check_exchange(e)?;
     }
@@ -187,6 +210,27 @@ async fn live_feed(
     }
     let feed = s.feed.subscribe();
     Ok(ws.on_upgrade(move |socket| live::client(socket, feed, filter)))
+}
+
+// ------------------------------------------------------------------ plans
+
+/// Is the visitor logged in on the Pro plan? (Visitors without an account are Free.)
+async fn is_pro(s: &AppState, jar: &CookieJar) -> bool {
+    auth::current_user(&s.pool, jar)
+        .await
+        .is_some_and(|me| me.is_pro())
+}
+
+/// For order-flow data: Pro gets it live (delay 0); Free gets the Free pairs
+/// 15 minutes late; other pairs need Pro.
+async fn free_tier_check(s: &AppState, jar: &CookieJar, symbol: &str) -> Result<i64, ApiError> {
+    if is_pro(s, jar).await {
+        Ok(0)
+    } else if free::symbol(symbol) {
+        Ok(free::DELAY_SECS)
+    } else {
+        Err(ApiError::ProRequired("order flow for this pair needs Pro"))
+    }
 }
 
 // ------------------------------------------------------------------ input checks
@@ -221,6 +265,8 @@ fn check_symbol(s: &str) -> Result<&str, ApiError> {
 /// (thanks to the From impl), and IntoResponse turns it into an HTTP answer.
 enum ApiError {
     BadRequest(String),
+    /// The Free plan doesn't include this (403, with "pro_required": true for the apps).
+    ProRequired(&'static str),
     Database(sqlx::Error),
 }
 
@@ -236,6 +282,11 @@ impl IntoResponse for ApiError {
             ApiError::BadRequest(msg) => (
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({ "error": msg })),
+            )
+                .into_response(),
+            ApiError::ProRequired(msg) => (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "error": msg, "pro_required": true })),
             )
                 .into_response(),
             ApiError::Database(e) => {

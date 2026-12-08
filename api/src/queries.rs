@@ -220,8 +220,9 @@ pub async fn spread(pool: &PgPool, symbol: &str) -> sqlx::Result<Vec<SpreadPoint
         .collect())
 }
 
-/// CVD of one pair on all three exchanges, last 30 minutes in 10-second steps.
-pub async fn cvd(pool: &PgPool, symbol: &str) -> sqlx::Result<Vec<CvdPoint>> {
+/// CVD of one pair on all three exchanges, 30 minutes in 10-second steps,
+/// ending `delay` seconds ago (0 = now; Free users see it 15 minutes late).
+pub async fn cvd(pool: &PgPool, symbol: &str, delay: i64) -> sqlx::Result<Vec<CvdPoint>> {
     let rows: Vec<(String, i64, f64)> = sqlx::query_as(
         "SELECT exchange,
                 EXTRACT(EPOCH FROM time_bucket(make_interval(secs => $2), ts))::int8 AS bucket,
@@ -229,28 +230,36 @@ pub async fn cvd(pool: &PgPool, symbol: &str) -> sqlx::Result<Vec<CvdPoint>> {
          FROM candles_1s
          WHERE symbol = $1 AND buy_volume IS NOT NULL
            AND ts > now() - make_interval(secs => $3)
+           AND ts <= now() - make_interval(secs => $4)
          GROUP BY exchange, bucket",
     )
     .bind(symbol)
     .bind(CVD_STEP as f64)
-    .bind(CVD_WINDOW as f64)
+    .bind((CVD_WINDOW + delay) as f64)
+    .bind(delay as f64)
     .fetch_all(pool)
     .await?;
 
-    let now = Utc::now().timestamp();
-    Ok(cumulate(&rows, now - CVD_WINDOW, now, CVD_STEP))
+    let end = Utc::now().timestamp() - delay;
+    Ok(cumulate(&rows, end - CVD_WINDOW, end, CVD_STEP))
 }
 
-/// The newest big trades of one pair (last 24 hours).
-pub async fn large_trades(pool: &PgPool, symbol: &str) -> sqlx::Result<Vec<LargeTrade>> {
+/// The newest big trades of one pair (last 24 hours), at least `delay` seconds old.
+pub async fn large_trades(
+    pool: &PgPool,
+    symbol: &str,
+    delay: i64,
+) -> sqlx::Result<Vec<LargeTrade>> {
     sqlx::query_as(
         "SELECT exchange, ts, price::float8 AS price, qty::float8 AS qty, side
          FROM large_trades
          WHERE symbol = $1 AND ts > now() - INTERVAL '24 hours'
+           AND ts <= now() - make_interval(secs => $2)
          ORDER BY ts DESC
          LIMIT 40",
     )
     .bind(symbol)
+    .bind(delay as f64)
     .fetch_all(pool)
     .await
 }

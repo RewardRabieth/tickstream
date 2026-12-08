@@ -136,3 +136,21 @@ svg.lines { flex: 1; min-height: 0; width: 100%; display: block; }
   .col-right { order: 3; }
   .col-right .panel { height: 340px; flex: none; }
 }
+
+/* ---------- plan: Pro locks ---------- */
+.pro-tag { display: inline-block; margin-left: 6px; padding: 0 4px; border-radius: 3px; vertical-align: 1px;
+           background: rgba(139,124,255,.15); color: var(--accent); font: 700 9px -apple-system, sans-serif; letter-spacing: .04em; }
+.pro-tag.big { margin: 0 0 14px; padding: 3px 8px; font-size: 11px; }
+.seg button.locked { color: var(--faint); }
+.seg button.locked::after { content: "·"; color: var(--accent); margin-left: 2px; }
+.upgrade { display: grid; place-items: center; }
+.upgrade-card { max-width: 440px; text-align: center; padding: 32px; }
+.upgrade-card h2 { font-size: 20px; margin-bottom: 12px; }
+.upgrade-card p { color: var(--muted); margin-bottom: 8px; font-size: 13px; }
+.upgrade-actions { display: flex; gap: 8px; justify-content: center; margin-top: 20px; flex-wrap: wrap; }
+.upgrade-actions a, .upgrade-actions button { all: unset; cursor: pointer; padding: 7px 14px; border-radius: 6px;
+           border: 1px solid var(--border); color: var(--text); font-size: 13px; }
+.upgrade-actions .primary { background: var(--accent); border-color: var(--accent); color: #0b0a17; font-weight: 600; }
+.locked-note a { color: var(--accent); }
+.row .name { width: 76px; flex: none; }
+.row .name b { white-space: nowrap; }
