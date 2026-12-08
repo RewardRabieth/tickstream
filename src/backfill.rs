@@ -24,14 +24,14 @@ type KlineRow = (
     IgnoredAny, // 6 close time
     IgnoredAny, // 7 quote volume
     u32,        // 8 number of trades
-    IgnoredAny, // 9
+    Decimal,    // 9 taker buy volume (= aggressive buyers)
     IgnoredAny, // 10
     IgnoredAny, // 11
 );
 
 /// Turn one Binance kline row into our Candle.
 fn kline_to_candle(row: KlineRow) -> Candle {
-    let (open_time, open, high, low, close, volume, _, _, trades, ..) = row;
+    let (open_time, open, high, low, close, volume, _, _, trades, buy_volume, ..) = row;
     Candle {
         second: open_time / 1000,
         open,
@@ -39,6 +39,7 @@ fn kline_to_candle(row: KlineRow) -> Candle {
         low,
         close,
         volume,
+        buy_volume,
         trades,
     }
 }

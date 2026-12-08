@@ -1,6 +1,6 @@
 use rust_decimal::Decimal;
 
-use crate::exchange::Trade;
+use crate::exchange::{Side, Trade};
 
 #[derive(Debug)]
 pub struct Candle {
@@ -8,6 +8,9 @@ pub struct Candle {
     pub open: Decimal,
     pub close: Decimal,
     pub volume: Decimal,
+    /// Part of `volume` from aggressive buyers. Sell volume = volume − buy_volume,
+    /// delta = buy − sell. Adding up deltas over time gives CVD.
+    pub buy_volume: Decimal,
     pub trades: u32,
     pub high: Decimal,
     pub low: Decimal,
@@ -22,6 +25,7 @@ impl Candle {
             low: trade.price,
             close: trade.price,
             volume: trade.qty,
+            buy_volume: buy_part(trade),
             trades: 1,
         }
     }
@@ -36,6 +40,7 @@ impl Candle {
 
         self.close = trade.price;
         self.volume += trade.qty;
+        self.buy_volume += buy_part(trade);
 
         self.trades += 1;
     }
@@ -43,6 +48,14 @@ impl Candle {
 
 /// Builds 1-second candles for ONE symbol from its trades.
 /// Seconds without trades get no candle at all (the dashboard fills them when drawing).
+/// The trade's quantity if a buyer started it, otherwise 0.
+fn buy_part(trade: &Trade) -> Decimal {
+    match trade.side {
+        Side::Buy => trade.qty,
+        Side::Sell => Decimal::ZERO,
+    }
+}
+
 pub struct CandleBuilder {
     current: Option<Candle>,
     last_id: u64,
@@ -57,6 +70,11 @@ impl CandleBuilder {
             last_id: 0,
             closed_until: i64::MIN,
         }
+    }
+
+    /// Would `push` use this trade? (false for a duplicate we've already seen)
+    pub fn is_new(&self, trade: &Trade) -> bool {
+        trade.id > self.last_id
     }
 
     /// Add one trade. Returns the previous candle if this trade starts a new second.
@@ -112,6 +130,7 @@ mod tests {
             price: price.parse().unwrap(),
             qty: qty.parse().unwrap(),
             time_ms: time_ms,
+            side: Side::Buy,
         }
     }
 
@@ -131,6 +150,17 @@ mod tests {
         assert_eq!(c.close, d("98")); // last sale
         assert_eq!(c.volume, d("7")); // 2 + 1 + 4
         assert_eq!(c.trades, 3);
+        assert_eq!(c.buy_volume, d("7")); // all three were buys
+    }
+
+    #[test]
+    fn counts_only_aggressive_buys_as_buy_volume() {
+        let mut sell = trade(2, 1_100, "99", "3");
+        sell.side = Side::Sell;
+        let mut c = Candle::new(1, &trade(1, 1_000, "100", "2"));
+        c.update(&sell);
+        assert_eq!(c.volume, d("5"));
+        assert_eq!(c.buy_volume, d("2")); // delta = 2 − 3 = −1
     }
 
     #[test]

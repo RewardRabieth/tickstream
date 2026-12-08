@@ -1,7 +1,7 @@
 use rust_decimal::Decimal;
 use serde::Deserialize;
 
-use crate::exchange::{Exchange, Trade};
+use crate::exchange::{Exchange, Side, Trade};
 
 /// Binance spot market.
 pub struct Binance;
@@ -18,6 +18,9 @@ pub struct Aggtrade {
     pub qty: Decimal,
     #[serde(rename = "T")]
     pub trade_time: i64,
+    /// "Buyer is the maker": the buyer was waiting in the book, so a SELLER started this trade
+    #[serde(rename = "m")]
+    pub buyer_is_maker: bool,
 }
 
 /// A message from a combined stream: {"stream":"btcusdt@aggTrade","data":{...trade...}}
@@ -60,6 +63,11 @@ impl Exchange for Binance {
             price: t.price,
             qty: t.qty,
             time_ms: t.trade_time,
+            side: if t.buyer_is_maker {
+                Side::Sell
+            } else {
+                Side::Buy
+            },
         }])
     }
 
@@ -88,5 +96,7 @@ mod tests {
         assert_eq!(msg.data.symbol, "ETHUSDT");
         assert_eq!(msg.data.agg_id, 42);
         assert_eq!(msg.data.trade_time, 1700000000123);
+        let trade = &Binance.parse(json).unwrap()[0];
+        assert_eq!(trade.side, Side::Sell); // "m":true → the seller was aggressive
     }
 }

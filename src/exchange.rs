@@ -9,6 +9,26 @@ pub struct Trade {
     pub price: Decimal,
     pub qty: Decimal,
     pub time_ms: i64, // trade time in milliseconds since 1970
+    pub side: Side,   // who started the trade (the "aggressor")
+}
+
+/// Which side started a trade: an aggressive buyer (market buy) or seller (market sell).
+/// Deserialize: Bybit sends "Buy"/"Sell" (matches the variant names), OKX "buy"/"sell" (the aliases).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+pub enum Side {
+    #[serde(alias = "buy")]
+    Buy,
+    #[serde(alias = "sell")]
+    Sell,
+}
+
+impl Side {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Side::Buy => "buy",
+            Side::Sell => "sell",
+        }
+    }
 }
 
 /// What every exchange must be able to do.

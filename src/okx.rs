@@ -1,7 +1,7 @@
 use rust_decimal::Decimal;
 use serde::Deserialize;
 
-use crate::exchange::{Exchange, Trade};
+use crate::exchange::{Exchange, Side, Trade};
 
 /// OKX spot market. Docs: https://www.okx.com/docs-v5/en/#public-data-websocket-trades-channel
 pub struct Okx;
@@ -24,6 +24,7 @@ struct OkxTrade {
     px: Decimal, // price
     sz: Decimal, // size = quantity
     ts: String,  // "1796717532289" (milliseconds, as text)
+    side: Side,  // "buy" or "sell" = the aggressor
 }
 
 /// Our symbol → OKX's: "BTCUSDT" → "BTC-USDT"
@@ -84,6 +85,7 @@ impl Exchange for Okx {
                 price: t.px,
                 qty: t.sz,
                 time_ms: t.ts.parse()?, // text → number
+                side: t.side,
             });
         }
         // Make sure they're oldest first, like for Bybit
@@ -113,6 +115,7 @@ mod tests {
         assert_eq!(trades[0].symbol, "BTCUSDT");
         assert_eq!(trades[0].time_ms, 1796717531371);
         assert_eq!(trades[1].price.to_string(), "47517.3");
+        assert_eq!(trades[0].side, Side::Sell);
     }
 
     #[test]

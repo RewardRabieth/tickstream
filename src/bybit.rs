@@ -1,7 +1,7 @@
 use rust_decimal::Decimal;
 use serde::Deserialize;
 
-use crate::exchange::{Exchange, Trade};
+use crate::exchange::{Exchange, Side, Trade};
 
 /// Bybit spot market. Docs: https://bybit-exchange.github.io/docs/v5/websocket/public/trade
 pub struct Bybit;
@@ -27,6 +27,8 @@ struct BybitTrade {
     qty: Decimal,
     #[serde(rename = "T")]
     time_ms: i64,
+    #[serde(rename = "S")]
+    side: Side, // "Buy" or "Sell" = the aggressor
 }
 
 impl Exchange for Bybit {
@@ -69,6 +71,7 @@ impl Exchange for Bybit {
                 price: t.price,
                 qty: t.qty,
                 time_ms: t.time_ms,
+                side: t.side,
             });
         }
         // One message can hold many trades; make sure they're oldest first,
@@ -92,6 +95,8 @@ mod tests {
         assert_eq!(trades[0].id, 11);
         assert_eq!(trades[1].id, 12);
         assert_eq!(trades[1].price.to_string(), "100.5");
+        assert_eq!(trades[0].side, Side::Sell);
+        assert_eq!(trades[1].side, Side::Buy);
     }
 
     #[test]

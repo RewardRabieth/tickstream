@@ -23,7 +23,11 @@ use bybit::Bybit;
 use candle::CandleBuilder;
 use exchange::Exchange;
 use okx::Okx;
-use writer::Writer;
+use writer::{Record, Writer};
+
+/// A single trade worth at least this many USDT is saved as a "large trade".
+/// Change with TICKSTREAM_LARGE_USD.
+const LARGE_TRADE_USD: i64 = 50_000;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -194,6 +198,12 @@ async fn run_stream<E: Exchange>(
     let minute = Duration::from_secs(60);
     let mut stats_timer = tokio::time::interval_at(tokio::time::Instant::now() + minute, minute);
     let (mut trades_seen, mut candles_made) = (0u64, 0u64);
+    let large_usd = rust_decimal::Decimal::from(
+        std::env::var("TICKSTREAM_LARGE_USD")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(LARGE_TRADE_USD),
+    );
 
     loop {
         // select! = wait for whichever happens FIRST: the ping timer, or the next message
@@ -210,7 +220,7 @@ async fn run_stream<E: Exchange>(
                 for (symbol, builder) in builders.iter_mut() {
                     if let Some(candle) = builder.flush(before) {
                         candles_made += 1;
-                        writer.send(db::CandleRow { exchange: name, symbol: symbol.clone(), candle }).await?;
+                        writer.send(Record::Candle(db::CandleRow { exchange: name, symbol: symbol.clone(), candle })).await?;
                     }
                 }
             }
@@ -238,10 +248,16 @@ async fn run_stream<E: Exchange>(
                                     .or_insert_with(CandleBuilder::new);
 
                                 trades_seen += 1;
+
+                                // A big single trade? Remember it (only the first time we see it)
+                                if builder.is_new(&trade) && trade.price * trade.qty >= large_usd {
+                                    writer.send(Record::LargeTrade(db::LargeTrade { exchange: name, trade: trade.clone() })).await?;
+                                }
+
                                 if let Some(candle) = builder.push(&trade) {
                                     candles_made += 1;
                                     // send() only waits if the writer's queue is full
-                                    writer.send(db::CandleRow { exchange: name, symbol: trade.symbol, candle }).await?;
+                                    writer.send(Record::Candle(db::CandleRow { exchange: name, symbol: trade.symbol, candle })).await?;
                                 }
                             }
                         }

@@ -4,6 +4,13 @@ use std::collections::HashMap;
 use sqlx::{PgPool, QueryBuilder};
 
 use crate::candle::Candle;
+use crate::exchange::Trade;
+
+/// A single big trade (worth at least the threshold in USDT), kept for the dashboard.
+pub struct LargeTrade {
+    pub exchange: &'static str,
+    pub trade: Trade,
+}
 
 /// One candle plus where it came from, ready to be saved.
 pub struct CandleRow {
@@ -12,7 +19,7 @@ pub struct CandleRow {
     pub candle: Candle,
 }
 
-/// Postgres allows 65,535 values per query; 9 per row → max ~7,000 rows. Stay well below.
+/// Postgres allows 65,535 values per query; 10 per row → max ~6,500 rows. Stay well below.
 const ROWS_PER_QUERY: usize = 5_000;
 
 /// Save many candles with as few queries as possible (one INSERT per 5,000 rows).
@@ -36,7 +43,7 @@ pub async fn save_candles(pool: &PgPool, rows: &[CandleRow]) -> anyhow::Result<u
     let mut saved = 0;
     for chunk in unique.chunks(ROWS_PER_QUERY) {
         let mut query = QueryBuilder::new(
-            "INSERT INTO candles_1s (exchange, symbol, ts, open, high, low, close, volume, trades) ",
+            "INSERT INTO candles_1s (exchange, symbol, ts, open, high, low, close, volume, buy_volume, trades) ",
         );
         query.push_values(chunk, |mut row, r| {
             let c = &r.candle;
@@ -48,14 +55,36 @@ pub async fn save_candles(pool: &PgPool, rows: &[CandleRow]) -> anyhow::Result<u
                 .push_bind(c.low)
                 .push_bind(c.close)
                 .push_bind(c.volume)
+                .push_bind(c.buy_volume)
                 .push_bind(c.trades as i32);
         });
         query.push(
             " ON CONFLICT (exchange, symbol, ts) DO UPDATE SET
                  open = EXCLUDED.open, high = EXCLUDED.high, low = EXCLUDED.low,
-                 close = EXCLUDED.close, volume = EXCLUDED.volume, trades = EXCLUDED.trades
+                 close = EXCLUDED.close, volume = EXCLUDED.volume,
+                 buy_volume = EXCLUDED.buy_volume, trades = EXCLUDED.trades
              WHERE EXCLUDED.trades > candles_1s.trades",
         );
+        saved += query.build().execute(pool).await?.rows_affected();
+    }
+    Ok(saved)
+}
+
+/// Save big trades, many in one query.
+pub async fn save_large_trades(pool: &PgPool, rows: &[LargeTrade]) -> anyhow::Result<u64> {
+    let mut saved = 0;
+    for chunk in rows.chunks(ROWS_PER_QUERY) {
+        let mut query =
+            QueryBuilder::new("INSERT INTO large_trades (exchange, symbol, ts, price, qty, side) ");
+        query.push_values(chunk, |mut row, r| {
+            let t = &r.trade;
+            row.push_bind(r.exchange)
+                .push_bind(&t.symbol)
+                .push_bind(DateTime::<Utc>::from_timestamp_millis(t.time_ms))
+                .push_bind(t.price)
+                .push_bind(t.qty)
+                .push_bind(t.side.as_str());
+        });
         saved += query.build().execute(pool).await?.rows_affected();
     }
     Ok(saved)
@@ -94,6 +123,22 @@ pub async fn init(pool: &PgPool) -> anyhow::Result<()> {
         );
 
         SELECT create_hypertable('candles_1s', by_range('ts'), if_not_exists => TRUE);
+
+        -- Order flow: volume from aggressive buyers (NULL for rows saved before this existed)
+        ALTER TABLE candles_1s ADD COLUMN IF NOT EXISTS buy_volume NUMERIC;
+
+        -- Single big trades (see LARGE_TRADE_USD in main.rs), kept 7 days
+        CREATE TABLE IF NOT EXISTS large_trades (
+            exchange TEXT        NOT NULL,
+            symbol   TEXT        NOT NULL,
+            ts       TIMESTAMPTZ NOT NULL,
+            price    NUMERIC     NOT NULL,
+            qty      NUMERIC     NOT NULL,
+            side     TEXT        NOT NULL
+        );
+        SELECT create_hypertable('large_trades', by_range('ts', INTERVAL '1 day'), if_not_exists => TRUE);
+        CREATE INDEX IF NOT EXISTS large_trades_symbol_ts ON large_trades (symbol, ts DESC);
+        SELECT add_retention_policy('large_trades', INTERVAL '7 days', if_not_exists => TRUE);
 
         -- The pairs being collected (chosen at startup, see markets.rs). The dashboard reads this.
         CREATE TABLE IF NOT EXISTS markets (
