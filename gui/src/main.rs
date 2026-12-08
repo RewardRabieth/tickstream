@@ -15,11 +15,32 @@ use gpui_kit::component::{ActiveTheme, Theme, ThemeMode, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use data::{ChartCandle, EXCHANGES, SYMBOLS, Selection, Shared, Snapshot, SpreadPoint, Timeframe};
+use data::{ChartCandle, EXCHANGES, PINNED, Selection, Shared, Snapshot, SpreadPoint, Timeframe};
 use palette::{Palette, alpha, palette};
+
+/// How the screener is ordered.
+#[derive(Clone, Copy, PartialEq)]
+enum Sort {
+    Volume, // most traded (in USDT, last minute) first
+    Change, // biggest move (up or down) in 5 minutes first
+    Name,
+}
+
+impl Sort {
+    const ALL: [Sort; 3] = [Sort::Volume, Sort::Change, Sort::Name];
+
+    fn label(self) -> &'static str {
+        match self {
+            Sort::Volume => "Vol",
+            Sort::Change => "Move",
+            Sort::Name => "A–Z",
+        }
+    }
+}
 
 /// The whole window.
 struct Terminal {
+    sort: Sort,
     shared: Arc<Mutex<Shared>>, // talks to the database thread
     wake: Sender<()>,           // "refresh now!"
     selection: Selection,
@@ -60,6 +81,7 @@ impl Terminal {
         });
 
         Self {
+            sort: Sort::Volume,
             shared,
             wake,
             selection,
@@ -103,7 +125,9 @@ impl Terminal {
     }
 
     fn candles(&self) -> Vec<ChartCandle> {
-        self.current().map(|s| s.candles.clone()).unwrap_or_default()
+        self.current()
+            .map(|s| s.candles.clone())
+            .unwrap_or_default()
     }
 
     // ------------------------------------------------------------ top bar
@@ -111,7 +135,7 @@ impl Terminal {
     fn top_bar(&self, p: Palette, mono: &SharedString, cx: &mut Context<Self>) -> impl IntoElement {
         // One tab per symbol, with its live price
         let mut tabs = h_flex().h_full().gap_1();
-        for &symbol in SYMBOLS {
+        for &symbol in PINNED {
             let selected = symbol == self.selection.symbol;
             let row = self
                 .snap()
@@ -126,7 +150,11 @@ impl Terminal {
                     .gap_2()
                     .cursor_pointer()
                     .border_b_2()
-                    .border_color(if selected { p.accent } else { alpha(p.accent, 0.0) })
+                    .border_color(if selected {
+                        p.accent
+                    } else {
+                        alpha(p.accent, 0.0)
+                    })
                     .hover(|d| d.bg(p.hover))
                     .child(
                         div()
@@ -190,9 +218,11 @@ impl Terminal {
                 cx,
                 |this, i, cx| this.select(|s| s.exchange = EXCHANGES[i].to_string(), cx),
             ))
-            .child(self.segments("timeframe", &tf_labels, tf_ix, p, cx, |this, i, cx| {
-                this.select(|s| s.timeframe = Timeframe::ALL[i], cx)
-            }))
+            .child(
+                self.segments("timeframe", &tf_labels, tf_ix, p, cx, |this, i, cx| {
+                    this.select(|s| s.timeframe = Timeframe::ALL[i], cx)
+                }),
+            )
             .child(
                 div()
                     .text_xs()
@@ -230,7 +260,9 @@ impl Terminal {
                     .text_xs()
                     .cursor_pointer()
                     .when(i == selected, |d| d.bg(p.selected).text_color(p.text))
-                    .when(i != selected, |d| d.text_color(p.muted).hover(|d| d.text_color(p.text)))
+                    .when(i != selected, |d| {
+                        d.text_color(p.muted).hover(|d| d.text_color(p.text))
+                    })
                     .child(*label)
                     .on_click(cx.listener(move |this, _, _, cx| on_pick(this, i, cx))),
             );
@@ -240,71 +272,141 @@ impl Terminal {
 
     // ------------------------------------------------------------ widgets
 
-    /// Left: every symbol with a sparkline.
-    fn screener(&self, p: Palette, mono: &SharedString, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The pairs in screener order.
+    fn sorted_symbols(&self) -> Vec<String> {
+        let Some(snap) = self.snap() else {
+            return PINNED.iter().map(|s| s.to_string()).collect();
+        };
+        let exchange = &self.selection.exchange;
+        let mut symbols = snap.symbols.clone();
+        // A number to sort by (bigger first); pairs without data go last
+        let key = |symbol: &str| -> f64 {
+            match snap.market(exchange, symbol) {
+                Some(r) => match self.sort {
+                    Sort::Volume => r.volume_1m * r.last,
+                    Sort::Change => r.change_pct().abs(),
+                    Sort::Name => 0.0,
+                },
+                None => -1.0,
+            }
+        };
+        match self.sort {
+            Sort::Name => symbols.sort(),
+            _ => symbols.sort_by(|a, b| key(b).total_cmp(&key(a))),
+        }
+        symbols
+    }
+
+    /// Left: every pair with a sparkline. Scrolls; sorted by volume, move or name.
+    fn screener(
+        &self,
+        p: Palette,
+        mono: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let symbols = self.sorted_symbols();
+        let count = symbols.len();
         let mut rows = v_flex();
-        for &symbol in SYMBOLS {
+        for symbol in symbols {
+            let symbol = symbol.as_str();
+            let symbol_owned = symbol.to_string();
             let selected = symbol == self.selection.symbol;
             let row = self
                 .snap()
                 .and_then(|s| s.market(&self.selection.exchange, symbol));
-            let spark: Vec<f64> = self.snap().map(|s| s.spark(symbol).to_vec()).unwrap_or_default();
+            let spark: Vec<f64> = self
+                .snap()
+                .map(|s| s.spark(symbol).to_vec())
+                .unwrap_or_default();
             let change = row.map(|r| r.change_pct()).unwrap_or(0.0);
             let (base, quote) = split_symbol(symbol);
 
-            rows = rows.child(
-                h_flex()
-                    .id(SharedString::from(format!("scr-{symbol}")))
-                    .px_3()
-                    .py_2()
-                    .gap_3()
-                    .cursor_pointer()
-                    .border_b_1()
-                    .border_color(p.border)
-                    .when(selected, |d| d.bg(p.selected))
-                    .hover(|d| d.bg(p.hover))
-                    .child(
-                        v_flex()
-                            .w(px(64.))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(base.to_string()),
-                            )
-                            .child(div().text_xs().text_color(p.faint).child(quote.to_string())),
-                    )
-                    .child(div().w(px(84.)).h(px(28.)).child(sparkline(symbol, spark, p.trend(change))))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .items_end()
-                            .font_family(mono.clone())
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .child(row.map(|r| format::price(r.last)).unwrap_or("—".into())),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(p.trend(change))
-                                    .child(row.map(|_| format::percent(change)).unwrap_or_default()),
-                            ),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select(|s| s.symbol = symbol.to_string(), cx)
-                    })),
-            );
+            rows =
+                rows.child(
+                    h_flex()
+                        .id(SharedString::from(format!("scr-{symbol}")))
+                        .px_3()
+                        .py_2()
+                        .gap_3()
+                        .cursor_pointer()
+                        .border_b_1()
+                        .border_color(p.border)
+                        .when(selected, |d| d.bg(p.selected))
+                        .hover(|d| d.bg(p.hover))
+                        .child(
+                            v_flex()
+                                .w(px(64.))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(base.to_string()),
+                                )
+                                .child(
+                                    div().text_xs().text_color(p.faint).child(quote.to_string()),
+                                ),
+                        )
+                        .child(div().w(px(84.)).h(px(28.)).child(sparkline(
+                            symbol,
+                            spark,
+                            p.trend(change),
+                        )))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .items_end()
+                                .font_family(mono.clone())
+                                .child(div().text_sm().child(
+                                    row.map(|r| format::price(r.last)).unwrap_or("—".into()),
+                                ))
+                                .child(div().text_xs().text_color(p.trend(change)).child(
+                                    row.map(|_| format::percent(change)).unwrap_or_default(),
+                                )),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let symbol = symbol_owned.clone();
+                            this.select(|s| s.symbol = symbol, cx)
+                        })),
+                );
         }
+
+        let sort_ix = Sort::ALL.iter().position(|s| *s == self.sort).unwrap_or(0);
+        let sort_labels: Vec<&'static str> = Sort::ALL.iter().map(|s| s.label()).collect();
 
         widget(
             "Screener",
-            format!("{} · 5m", exchange_name(&self.selection.exchange)),
+            format!(
+                "{count} pairs · {}",
+                exchange_name(&self.selection.exchange)
+            ),
             p,
         )
-        .flex_none()
-        .child(rows)
+        .flex_1()
+        .min_h_0()
+        .child(
+            h_flex()
+                .px_3()
+                .py_1()
+                .justify_between()
+                .border_b_1()
+                .border_color(p.border)
+                .child(div().text_xs().text_color(p.faint).child("SORT"))
+                .child(
+                    self.segments("sort", &sort_labels, sort_ix, p, cx, |this, i, cx| {
+                        this.sort = Sort::ALL[i];
+                        cx.notify();
+                    }),
+                ),
+        )
+        .child(
+            // id() + overflow_y_scroll(): the list scrolls with the mouse wheel / trackpad
+            div()
+                .id("screener-rows")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(rows),
+        )
     }
 
     /// Centre: candles + volume.
@@ -442,7 +544,11 @@ impl Terminal {
         let recent: Vec<&ChartCandle> = candles.iter().rev().take(40).collect();
         let max_volume = recent.iter().map(|k| k.volume).fold(0.0_f64, f64::max);
         // The tape is narrow: never show the date, only the time
-        let time_format = if self.selection.timeframe.seconds() < 60 { "%H:%M:%S" } else { "%H:%M" };
+        let time_format = if self.selection.timeframe.seconds() < 60 {
+            "%H:%M:%S"
+        } else {
+            "%H:%M"
+        };
 
         let head = h_flex()
             .px_3()
@@ -457,58 +563,77 @@ impl Terminal {
         let mut list = v_flex().font_family(mono.clone()).text_xs();
         for k in recent {
             let color = p.trend(k.close - k.open);
-            let fill = if max_volume > 0.0 { (k.volume / max_volume) as f32 } else { 0.0 };
-            list = list.child(
-                div()
-                    .relative()
-                    .child(
-                        // Volume bar behind the row
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .right_0()
-                            .w(relative(fill))
-                            .bg(alpha(color, 0.10)),
-                    )
-                    .child(
-                        h_flex()
-                            .px_3()
-                            .py(px(3.))
-                            .whitespace_nowrap()
-                            .child(
-                                div()
-                                    .w(px(70.))
-                                    .text_color(p.muted)
-                                    .child(k.ts.with_timezone(&Local).format(time_format).to_string()),
-                            )
-                            .child(div().flex_1().text_right().text_color(color).child(format::price(k.close)))
-                            .child(div().w(px(70.)).text_right().child(format::volume(k.volume)))
-                            .child(
-                                div()
-                                    .w(px(48.))
-                                    .text_right()
-                                    .text_color(if k.trades == 0 { p.faint } else { p.muted })
-                                    .child(k.trades.to_string()),
-                            ),
-                    ),
-            );
+            let fill = if max_volume > 0.0 {
+                (k.volume / max_volume) as f32
+            } else {
+                0.0
+            };
+            list =
+                list.child(
+                    div()
+                        .relative()
+                        .child(
+                            // Volume bar behind the row
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .right_0()
+                                .w(relative(fill))
+                                .bg(alpha(color, 0.10)),
+                        )
+                        .child(
+                            h_flex()
+                                .px_3()
+                                .py(px(3.))
+                                .whitespace_nowrap()
+                                .child(div().w(px(70.)).text_color(p.muted).child(
+                                    k.ts.with_timezone(&Local).format(time_format).to_string(),
+                                ))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_right()
+                                        .text_color(color)
+                                        .child(format::price(k.close)),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(70.))
+                                        .text_right()
+                                        .child(format::volume(k.volume)),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(48.))
+                                        .text_right()
+                                        .text_color(if k.trades == 0 { p.faint } else { p.muted })
+                                        .child(if k.trades == 0 {
+                                            // flat filler, or history without a trade count (OKX)
+                                            "—".to_string()
+                                        } else {
+                                            k.trades.to_string()
+                                        }),
+                                ),
+                        ),
+                );
         }
 
-        widget("Tape", format!("last {}", self.selection.timeframe.label()), p)
-            .w(px(300.))
-            .flex_none()
-            .h_full()
-            .child(head)
-            .child(div().flex_1().min_h_0().overflow_hidden().child(list))
+        widget(
+            "Tape",
+            format!("last {}", self.selection.timeframe.label()),
+            p,
+        )
+        .w(px(300.))
+        .flex_none()
+        .h_full()
+        .child(head)
+        .child(div().flex_1().min_h_0().overflow_hidden().child(list))
     }
 
     /// Bottom left: Bybit and OKX minus Binance, over time.
     fn spread(&self, p: Palette, mono: &SharedString) -> impl IntoElement {
-        let points: Vec<SpreadPoint> = self
-            .current()
-            .map(|s| s.spread.clone())
-            .unwrap_or_default();
+        let points: Vec<SpreadPoint> = self.current().map(|s| s.spread.clone()).unwrap_or_default();
         let price = self
             .snap()
             .and_then(|s| s.market("binance", &self.selection.symbol))
@@ -545,26 +670,37 @@ impl Terminal {
                 .into_any_element()
         } else {
             // Both lines share one y range, so they line up when drawn on top of each other
-            let min = points.iter().flat_map(|s| [s.bybit, s.okx]).fold(0.0_f64, f64::min);
-            let max = points.iter().flat_map(|s| [s.bybit, s.okx]).fold(0.0_f64, f64::max);
+            let min = points
+                .iter()
+                .flat_map(|s| [s.bybit, s.okx])
+                .fold(0.0_f64, f64::min);
+            let max = points
+                .iter()
+                .flat_map(|s| [s.bybit, s.okx])
+                .fold(0.0_f64, f64::max);
             let pad = ((max - min) * 0.1).max(0.01);
             let (min, max) = (min - pad, max + pad);
 
-            let line = |id: &'static str, color: Hsla, pick: fn(&SpreadPoint) -> f64, axes: bool| {
-                LineChart::new(points.clone())
-                    .id(id)
-                    .appear(false)
-                    .interactive(false)
-                    .x(|s: &SpreadPoint| SharedString::from(s.ts.with_timezone(&Local).format("%H:%M:%S").to_string()))
-                    .y(pick)
-                    .y_domain(min, max)
-                    .stroke(color)
-                    .linear()
-                    .x_axis(axes)
-                    .grid(axes)
-                    .tick_margin((points.len() / 4).max(1))
-                    .reference_line(0.0)
-            };
+            let line =
+                |id: &'static str, color: Hsla, pick: fn(&SpreadPoint) -> f64, axes: bool| {
+                    LineChart::new(points.clone())
+                        .id(id)
+                        .appear(false)
+                        .interactive(false)
+                        .x(|s: &SpreadPoint| {
+                            SharedString::from(
+                                s.ts.with_timezone(&Local).format("%H:%M:%S").to_string(),
+                            )
+                        })
+                        .y(pick)
+                        .y_domain(min, max)
+                        .stroke(color)
+                        .linear()
+                        .x_axis(axes)
+                        .grid(axes)
+                        .tick_margin((points.len() / 4).max(1))
+                        .reference_line(0.0)
+                };
 
             div()
                 .flex_1()
@@ -572,14 +708,24 @@ impl Terminal {
                 .relative()
                 .mx_3()
                 .mb_2()
-                .child(div().absolute().inset_0().child(line("spread-bybit", p.bybit, |s| s.bybit, true)))
-                .child(div().absolute().inset_0().child(line("spread-okx", p.okx, |s| s.okx, false)))
+                .child(div().absolute().inset_0().child(line(
+                    "spread-bybit",
+                    p.bybit,
+                    |s| s.bybit,
+                    true,
+                )))
+                .child(div().absolute().inset_0().child(line(
+                    "spread-okx",
+                    p.okx,
+                    |s| s.okx,
+                    false,
+                )))
                 .into_any_element()
         };
 
         widget("Spread vs Binance", "last 3m".to_string(), p)
-            .flex_1()
-            .min_h_0()
+            .h(px(250.))
+            .flex_none()
             .child(
                 v_flex()
                     .px_3()
@@ -642,7 +788,11 @@ impl Terminal {
                         h_flex()
                             .gap_2()
                             .child(div().size(px(6.)).rounded_full().bg(dot))
-                            .child(div().font_weight(FontWeight::MEDIUM).child(exchange_name(exchange))),
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(exchange_name(exchange)),
+                            ),
                     ),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -651,7 +801,9 @@ impl Terminal {
 
             line = match row {
                 Some(r) => {
-                    let vs = reference.filter(|_| exchange != "binance").map(|b| r.last - b);
+                    let vs = reference
+                        .filter(|_| exchange != "binance")
+                        .map(|b| r.last - b);
                     line.font_family(mono.clone())
                         .child(cell(1).child(format::price(r.last)))
                         .child(
@@ -659,7 +811,11 @@ impl Terminal {
                                 .text_color(vs.map(|d| p.trend(d)).unwrap_or(p.faint))
                                 .child(vs.map(format::diff).unwrap_or("—".into())),
                         )
-                        .child(cell(3).text_color(p.trend(r.change_pct())).child(format::percent(r.change_pct())))
+                        .child(
+                            cell(3)
+                                .text_color(p.trend(r.change_pct()))
+                                .child(format::percent(r.change_pct())),
+                        )
                         .child(cell(4).child(format::volume(r.volume_1m)))
                         .child(cell(5).child(r.trades_1m.to_string()))
                         .child(
@@ -668,7 +824,12 @@ impl Terminal {
                                 .child(format::age(r.age_secs)),
                         )
                 }
-                None => line.child(div().text_color(p.faint).whitespace_nowrap().child("no data")),
+                None => line.child(
+                    div()
+                        .text_color(p.faint)
+                        .whitespace_nowrap()
+                        .child("no data"),
+                ),
             };
             table = table.child(line);
         }
@@ -685,7 +846,10 @@ impl Terminal {
         let (dot, text) = match (&self.error, newest) {
             (Some(e), _) => (p.down, e.clone()),
             (None, Some(age)) if age < 5.0 => (p.up, format!("LIVE · {markets} markets")),
-            (None, Some(age)) => (p.down, format!("Collector stopped? newest candle {}", format::age(age))),
+            (None, Some(age)) => (
+                p.down,
+                format!("Collector stopped? newest candle {}", format::age(age)),
+            ),
             (None, None) => (p.muted, "Connecting to database…".to_string()),
         };
 

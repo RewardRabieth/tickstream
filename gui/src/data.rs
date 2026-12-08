@@ -8,7 +8,8 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
-pub const SYMBOLS: &[&str] = &["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"];
+/// Always shown as tabs in the top bar. The full list comes from the `markets` table.
+pub const PINNED: &[&str] = &["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"];
 pub const EXCHANGES: &[&str] = &["binance", "bybit", "okx"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -94,11 +95,11 @@ pub struct ChartCandle {
 pub struct MarketRow {
     pub exchange: String,
     pub symbol: String,
-    pub last: f64,        // newest close
-    pub first: f64,       // close 5 minutes ago (for the % change)
-    pub age_secs: f64,    // how old the newest candle is
-    pub volume_1m: f64,   // volume in the last minute
-    pub trades_1m: i64,   // trades in the last minute
+    pub last: f64,      // newest close
+    pub first: f64,     // close 5 minutes ago (for the % change)
+    pub age_secs: f64,  // how old the newest candle is
+    pub volume_1m: f64, // volume in the last minute
+    pub trades_1m: i64, // trades in the last minute
 }
 
 impl MarketRow {
@@ -123,6 +124,8 @@ pub struct SpreadPoint {
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     pub selection: Selection,
+    /// Every pair the collector is collecting (from the `markets` table), biggest first
+    pub symbols: Vec<String>,
     pub candles: Vec<ChartCandle>,
     pub markets: Vec<MarketRow>,
     /// Last 3 minutes of closes per symbol on the selected exchange (for sparklines)
@@ -216,9 +219,8 @@ async fn fetch(pool: &PgPool, sel: &Selection) -> anyhow::Result<Snapshot> {
             "SELECT ts, open::float8, high::float8, low::float8, close::float8,
                     volume::float8, trades::int8
              FROM candles_1s
-             WHERE exchange = $1 AND symbol = $2
-             ORDER BY ts DESC
-             LIMIT 120",
+             WHERE exchange = $1 AND symbol = $2 AND ts > now() - INTERVAL '120 seconds'
+             ORDER BY ts DESC",
         )
         .bind(&sel.exchange)
         .bind(&sel.symbol)
@@ -287,7 +289,7 @@ async fn fetch(pool: &PgPool, sel: &Selection) -> anyhow::Result<Snapshot> {
     };
 
     // Newest first from the database → oldest first for the chart
-    let mut candles: Vec<ChartCandle> = rows
+    let candles: Vec<ChartCandle> = rows
         .into_iter()
         .rev()
         .map(|(ts, open, high, low, close, volume, trades)| ChartCandle {
@@ -300,6 +302,14 @@ async fn fetch(pool: &PgPool, sel: &Selection) -> anyhow::Result<Snapshot> {
             trades,
         })
         .collect();
+
+    // Seconds (or buckets) without trades are not stored: draw them as flat candles
+    let step = sel.timeframe.seconds();
+    let now_bucket = Utc::now().timestamp().div_euclid(step) * step;
+    let mut candles = fill_gaps(candles, step, now_bucket);
+    if candles.len() > 120 {
+        candles.drain(..candles.len() - 120);
+    }
 
     // "Gapless" display: each candle opens where the previous one closed,
     // so the chart reads as one continuous line. Only for drawing — the database keeps
@@ -326,9 +336,20 @@ async fn fetch(pool: &PgPool, sel: &Selection) -> anyhow::Result<Snapshot> {
     .fetch_all(pool)
     .await?;
 
-    // Sparklines: every symbol's closes on the selected exchange, oldest first
-    let spark_rows: Vec<(String, f64)> = sqlx::query_as(
-        "SELECT symbol, close::float8
+    // Which pairs exist (chosen by the collector)
+    let mut symbols: Vec<String> = sqlx::query_scalar("SELECT symbol FROM markets ORDER BY rank")
+        .fetch_all(pool)
+        .await?;
+    if symbols.is_empty() {
+        symbols = PINNED.iter().map(|s| s.to_string()).collect();
+    }
+
+    let now = Utc::now().timestamp();
+    let window = (now - 180, now - 1); // the last 3 minutes, one point per second
+
+    // Sparklines: every symbol's closes on the selected exchange
+    let spark_rows: Vec<(String, i64, f64)> = sqlx::query_as(
+        "SELECT symbol, EXTRACT(EPOCH FROM ts)::int8, close::float8
          FROM candles_1s
          WHERE exchange = $1 AND ts > now() - INTERVAL '3 minutes'
          ORDER BY symbol, ts",
@@ -336,38 +357,153 @@ async fn fetch(pool: &PgPool, sel: &Selection) -> anyhow::Result<Snapshot> {
     .bind(&sel.exchange)
     .fetch_all(pool)
     .await?;
-    let mut sparks: Vec<(String, Vec<f64>)> = Vec::new();
-    for (symbol, close) in spark_rows {
-        match sparks.last_mut() {
-            Some((s, closes)) if *s == symbol => closes.push(close),
-            _ => sparks.push((symbol, vec![close])),
+    let mut grouped: Vec<(String, Vec<(i64, f64)>)> = Vec::new();
+    for (symbol, second, close) in spark_rows {
+        match grouped.last_mut() {
+            Some((s, points)) if *s == symbol => points.push((second, close)),
+            _ => grouped.push((symbol, vec![(second, close)])),
         }
     }
+    let sparks = grouped
+        .into_iter()
+        .map(|(symbol, points)| (symbol, carry_forward(&points, window.0, window.1)))
+        .collect();
 
-    // Spread: the same second on all three exchanges, joined together
-    let spread_rows: Vec<(DateTime<Utc>, f64, f64)> = sqlx::query_as(
-        "SELECT b.ts,
-                (y.close - b.close)::float8,
-                (o.close - b.close)::float8
-         FROM candles_1s b
-         JOIN candles_1s y ON y.ts = b.ts AND y.symbol = b.symbol AND y.exchange = 'bybit'
-         JOIN candles_1s o ON o.ts = b.ts AND o.symbol = b.symbol AND o.exchange = 'okx'
-         WHERE b.exchange = 'binance' AND b.symbol = $1 AND b.ts > now() - INTERVAL '3 minutes'
-         ORDER BY b.ts",
+    // Spread: the selected pair's close on each exchange, carried forward second by second
+    // (an exchange without a trade in some second still has its last price)
+    let spread_rows: Vec<(String, i64, f64)> = sqlx::query_as(
+        "SELECT exchange, EXTRACT(EPOCH FROM ts)::int8, close::float8
+         FROM candles_1s
+         WHERE symbol = $1 AND ts > now() - INTERVAL '4 minutes'
+         ORDER BY ts",
     )
     .bind(&sel.symbol)
     .fetch_all(pool)
     .await?;
-    let spread = spread_rows
-        .into_iter()
-        .map(|(ts, bybit, okx)| SpreadPoint { ts, bybit, okx })
+    let series = |exchange: &str| -> Vec<f64> {
+        let points: Vec<(i64, f64)> = spread_rows
+            .iter()
+            .filter(|(e, _, _)| e == exchange)
+            .map(|(_, second, close)| (*second, *close))
+            .collect();
+        carry_forward_full(&points, window.0, window.1)
+    };
+    let (binance, bybit, okx) = (series("binance"), series("bybit"), series("okx"));
+    let spread = (window.0..=window.1)
+        .zip(binance.iter().zip(bybit.iter().zip(okx.iter())))
+        .filter(|(_, (b, (y, o)))| !b.is_nan() && !y.is_nan() && !o.is_nan())
+        .filter_map(|(second, (b, (y, o)))| {
+            Some(SpreadPoint {
+                ts: DateTime::from_timestamp(second, 0)?,
+                bybit: y - b,
+                okx: o - b,
+            })
+        })
         .collect();
 
     Ok(Snapshot {
         selection: sel.clone(),
+        symbols,
         candles,
         markets,
         sparks,
         spread,
     })
+}
+
+/// Add a flat candle (no trades, price = previous close) for every bucket of `step` seconds
+/// that has no candle, between the first candle and `until` (the newest bucket).
+fn fill_gaps(candles: Vec<ChartCandle>, step: i64, until: i64) -> Vec<ChartCandle> {
+    let mut out: Vec<ChartCandle> = Vec::with_capacity(candles.len());
+    for k in candles {
+        if let Some(prev) = out.last().cloned() {
+            let mut t = prev.ts.timestamp() + step;
+            while t < k.ts.timestamp() {
+                out.push(flat(&prev, t));
+                t += step;
+            }
+        }
+        out.push(k);
+    }
+    // Up to now, so a quiet market still "moves" along the time axis
+    if let Some(prev) = out.last().cloned() {
+        let mut t = prev.ts.timestamp() + step;
+        while t <= until {
+            out.push(flat(&prev, t));
+            t += step;
+        }
+    }
+    out
+}
+
+fn flat(prev: &ChartCandle, second: i64) -> ChartCandle {
+    ChartCandle {
+        ts: DateTime::from_timestamp(second, 0).unwrap_or(prev.ts),
+        open: prev.close,
+        high: prev.close,
+        low: prev.close,
+        close: prev.close,
+        volume: 0.0,
+        trades: 0,
+    }
+}
+
+/// One value per second from `from` to `to`: the last known value at that second.
+/// Seconds before the first known value are NaN.
+fn carry_forward_full(points: &[(i64, f64)], from: i64, to: i64) -> Vec<f64> {
+    let mut out = Vec::with_capacity((to - from + 1).max(0) as usize);
+    let mut i = 0;
+    let mut last = f64::NAN;
+    for second in from..=to {
+        while i < points.len() && points[i].0 <= second {
+            last = points[i].1;
+            i += 1;
+        }
+        out.push(last);
+    }
+    out
+}
+
+/// Like carry_forward_full, but starting at the first known value (for sparklines).
+fn carry_forward(points: &[(i64, f64)], from: i64, to: i64) -> Vec<f64> {
+    carry_forward_full(points, from, to)
+        .into_iter()
+        .skip_while(|v| v.is_nan())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn candle(second: i64, close: f64) -> ChartCandle {
+        ChartCandle {
+            ts: DateTime::from_timestamp(second, 0).unwrap(),
+            open: close,
+            high: close,
+            low: close,
+            close,
+            volume: 1.0,
+            trades: 1,
+        }
+    }
+
+    #[test]
+    fn fills_missing_seconds_with_flat_candles() {
+        let out = fill_gaps(vec![candle(10, 5.0), candle(13, 6.0)], 1, 15);
+        let seconds: Vec<i64> = out.iter().map(|k| k.ts.timestamp()).collect();
+        assert_eq!(seconds, vec![10, 11, 12, 13, 14, 15]);
+        assert_eq!(out[1].close, 5.0); // filler repeats the previous close
+        assert_eq!(out[1].trades, 0);
+        assert_eq!(out[4].close, 6.0); // filled up to `until`
+    }
+
+    #[test]
+    fn carries_last_value_forward() {
+        let points = [(11, 1.0), (13, 2.0)];
+        let full = carry_forward_full(&points, 10, 14);
+        assert!(full[0].is_nan()); // nothing known yet at second 10
+        assert_eq!(&full[1..], &[1.0, 1.0, 2.0, 2.0]);
+        assert_eq!(carry_forward(&points, 10, 14), vec![1.0, 1.0, 2.0, 2.0]);
+    }
 }
