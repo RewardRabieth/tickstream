@@ -10,6 +10,17 @@ use leptos::prelude::*;
 pub const CSS: &str = include_str!("../assets/home.css");
 pub const SCREENSHOT_JPG: &[u8] = include_bytes!("../assets/terminal.jpg");
 
+/// A short fingerprint of a file's contents, e.g. "9f3a1c0b". Put in the URL
+/// (`home.css?v=…`) so browsers fetch the file again whenever it changes, but can
+/// keep it cached for as long as it doesn't. (FNV-1a: tiny, and stable between builds.)
+pub fn fingerprint(bytes: &[u8]) -> String {
+    let mut hash: u32 = 0x811c_9dc5;
+    for &b in bytes {
+        hash = (hash ^ b as u32).wrapping_mul(0x0100_0193);
+    }
+    format!("{hash:08x}")
+}
+
 // ------------------------------------------------------------------ content (edit here)
 
 /// One pricing plan. The pricing section is built from `PLANS`.
@@ -186,11 +197,13 @@ fn document(title: &str, body: &str) -> String {
 <title>{title}</title>
 <meta name="description" content="See who is really buying and selling. Live CVD, large trades and cross-exchange spreads for Binance, Bybit and OKX, second by second.">
 <meta property="og:title" content="tickstream — live crypto order flow">
-<meta property="og:image" content="/static/terminal.jpg">
-<link rel="stylesheet" href="/static/home.css">
+<meta property="og:image" content="/static/terminal.jpg?v={img}">
+<link rel="stylesheet" href="/static/home.css?v={css}">
 </head>
 <body>{body}</body>
-</html>"#
+</html>"#,
+        css = fingerprint(CSS.as_bytes()),
+        img = fingerprint(SCREENSHOT_JPG),
     )
 }
 
@@ -258,7 +271,7 @@ fn Hero(stats: Option<LiveStats>) -> impl IntoView {
                 </div>
                 <div class="shot">
                     <img
-                        src="/static/terminal.jpg"
+                        src=format!("/static/terminal.jpg?v={}", fingerprint(SCREENSHOT_JPG))
                         width="1480"
                         height="900"
                         alt="The tickstream terminal: a screener of 20 crypto pairs with sparklines next to a live BTC/USDT candlestick chart with volume"
@@ -495,6 +508,17 @@ mod tests {
         assert!(html.contains(r#"value="a@b.co""#));
         let html = render_auth(AuthPage::Login, None, "");
         assert!(html.contains("current-password") && html.contains(r#"action="/login""#));
+    }
+
+    #[test]
+    fn asset_urls_change_when_the_file_changes() {
+        assert_eq!(fingerprint(b"a{}"), fingerprint(b"a{}"));
+        assert_ne!(fingerprint(b"a{}"), fingerprint(b"a{ }"));
+        let html = render_home(None, None);
+        assert!(html.contains(&format!(
+            "/static/home.css?v={}",
+            fingerprint(CSS.as_bytes())
+        )));
     }
 
     #[test]

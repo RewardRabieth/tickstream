@@ -40,11 +40,13 @@ async fn live_stats(pool: &sqlx::PgPool) -> sqlx::Result<LiveStats> {
     })
 }
 
+/// The URL contains the file's fingerprint (`?v=…`), so caching "forever" is safe:
+/// a changed file gets a new URL.
 pub async fn css() -> impl IntoResponse {
     (
         [
             (header::CONTENT_TYPE, "text/css"),
-            (header::CACHE_CONTROL, "public, max-age=3600"),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
         ],
         tickstream_site::CSS,
     )
@@ -54,7 +56,7 @@ pub async fn screenshot() -> impl IntoResponse {
     (
         [
             (header::CONTENT_TYPE, "image/jpeg"),
-            (header::CACHE_CONTROL, "public, max-age=86400"),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
         ],
         tickstream_site::SCREENSHOT_JPG,
     )
