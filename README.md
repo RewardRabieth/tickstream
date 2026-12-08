@@ -90,6 +90,7 @@ cargo run -- history 30   # 30 days
 |---|---|
 | `/` | home page (Rust components from `site/`, rendered on the server, with live numbers) |
 | `/app/` | the web app (build it first: `cd web && trunk build --release --public-url /app/`) |
+| `/register`, `/login`, `/logout` | accounts: Argon2-hashed passwords, HttpOnly session cookie (set `TICKSTREAM_SECURE_COOKIES=1` behind https) |
 | `/api/...` | the API below |
 
 ## API (`api/`)

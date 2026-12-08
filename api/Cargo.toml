@@ -8,6 +8,12 @@ edition.workspace = true
 tickstream-types = { path = "../types", features = ["server"] }
 tickstream-site = { path = "../site" }
 anyhow = "1.0.104"
+argon2 = "0.5" # password hashing
+axum-extra = { version = "0.12", features = ["cookie"] }
+cookie = "0.18" # cookie lifetimes
+hex = "0.4"
+rand_core = { version = "0.6", features = ["getrandom"] } # the OS random number source
+sha2 = "0.10" # hashes session tokens before storing them
 axum = { version = "0.8.9", features = ["ws"] }
 chrono = "0.4.45"
 serde = { version = "1.0.229", features = ["derive"] }

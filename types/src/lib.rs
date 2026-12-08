@@ -171,6 +171,13 @@ pub struct LargeTrade {
     pub side: String, // "buy" or "sell"
 }
 
+/// The logged-in user (GET /api/me).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Me {
+    pub email: String,
+    pub plan: String, // "free" or "pro"
+}
+
 /// The last 3 minutes of one pair's price, one value per second (for a sparkline).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Spark {

@@ -177,9 +177,13 @@ fn TopBar(
         })
         .collect_view();
 
+    // Ask once who is logged in. None = not yet known or logged out.
+    let me = RwSignal::new(None::<tickstream_types::Me>);
+    spawn_local(async move { me.set(api::me().await) });
+
     view! {
         <div class="topbar">
-            <div class="logo"><i></i>"tickstream"</div>
+            <a class="logo" href="/"><i></i>"tickstream"</a>
             <div class="spacer"></div>
             <div class="seg">{exchange_buttons}</div>
             <div class="seg">{timeframe_buttons}</div>
@@ -193,6 +197,19 @@ fn TopBar(
                     (Some(_), _) => "API unreachable".to_string(),
                     (None, true) => "Live".to_string(),
                     (None, false) => "Connecting…".to_string(),
+                }}
+            </div>
+            <div class="account">
+                {move || match me.get() {
+                    Some(user) => view! {
+                        <span class="plan">{user.plan.to_uppercase()}</span>
+                        <span class="email">{user.email}</span>
+                        <form method="post" action="/logout"><button>"Log out"</button></form>
+                    }.into_any(),
+                    None => view! {
+                        <a href="/login">"Log in"</a>
+                        <a class="signup" href="/register">"Sign up"</a>
+                    }.into_any(),
                 }}
             </div>
         </div>

@@ -5,7 +5,7 @@ use futures::StreamExt;
 use futures::stream::LocalBoxStream;
 use gloo_net::http::Request;
 use gloo_net::websocket::{Message, futures::WebSocket};
-use tickstream_types::{Candle, Markets, ServerMessage, Spark, Timeframe};
+use tickstream_types::{Candle, Markets, Me, ServerMessage, Spark, Timeframe};
 
 /// GET a URL and turn the JSON answer into `T` (the same types the server used to write it).
 async fn get<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, String> {
@@ -14,6 +14,12 @@ async fn get<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, String> {
         return Err(format!("{url}: HTTP {}", response.status()));
     }
     response.json().await.map_err(|e| e.to_string())
+}
+
+/// Who is logged in? None = nobody (the server answered 401) or the server is unreachable.
+/// The browser sends the session cookie automatically: same address as the page.
+pub async fn me() -> Option<Me> {
+    get("/api/me").await.ok()
 }
 
 pub async fn markets() -> Result<Markets, String> {

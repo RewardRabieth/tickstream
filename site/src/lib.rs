@@ -38,7 +38,7 @@ pub const PLANS: &[Plan] = &[
             "Binance, Bybit and OKX",
             "CVD and large trades, 15-minute delay",
         ],
-        cta: "Open the terminal",
+        cta: "Sign up free",
         highlighted: false,
     },
     Plan {
@@ -147,17 +147,43 @@ pub struct LiveStats {
 
 // ------------------------------------------------------------------ rendering
 
-/// The whole home page as an HTML document.
-pub fn render_home(stats: Option<LiveStats>) -> String {
+/// The whole home page as an HTML document. `user` = email of the logged-in visitor.
+pub fn render_home(stats: Option<LiveStats>, user: Option<String>) -> String {
     // Components need an "owner" (Leptos' bookkeeping for reactive state), even on the server
-    let body = Owner::new().with(|| view! { <Home stats=stats /> }.to_html());
+    let body = Owner::new().with(|| view! { <Home stats=stats user=user /> }.to_html());
+    document(
+        "tickstream — live crypto order flow across Binance, Bybit and OKX",
+        &body,
+    )
+}
+
+/// Which account page to show.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AuthPage {
+    Login,
+    Register,
+}
+
+/// The log-in or sign-up page. `error` is shown above the form; `email` refills the field.
+pub fn render_auth(page: AuthPage, error: Option<&str>, email: &str) -> String {
+    let (error, email) = (error.map(str::to_string), email.to_string());
+    let title = match page {
+        AuthPage::Login => "Log in — tickstream",
+        AuthPage::Register => "Create your account — tickstream",
+    };
+    let body = Owner::new().with(|| view! { <Auth page=page error=error email=email /> }.to_html());
+    document(title, &body)
+}
+
+/// Wrap a page body in the HTML document with head, styles and meta tags.
+fn document(title: &str, body: &str) -> String {
     format!(
         r#"<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>tickstream — live crypto order flow across Binance, Bybit and OKX</title>
+<title>{title}</title>
 <meta name="description" content="See who is really buying and selling. Live CVD, large trades and cross-exchange spreads for Binance, Bybit and OKX, second by second.">
 <meta property="og:title" content="tickstream — live crypto order flow">
 <meta property="og:image" content="/static/terminal.jpg">
@@ -169,9 +195,9 @@ pub fn render_home(stats: Option<LiveStats>) -> String {
 }
 
 #[component]
-fn Home(stats: Option<LiveStats>) -> impl IntoView {
+fn Home(stats: Option<LiveStats>, user: Option<String>) -> impl IntoView {
     view! {
-        <Nav />
+        <Nav user=user />
         <Hero stats=stats.clone() />
         <Features />
         <OrderFlow />
@@ -183,7 +209,21 @@ fn Home(stats: Option<LiveStats>) -> impl IntoView {
 }
 
 #[component]
-fn Nav() -> impl IntoView {
+fn Nav(user: Option<String>) -> impl IntoView {
+    // Logged in: show who, and a way out. Otherwise: log in / sign up.
+    let account = match user {
+        Some(email) => view! {
+            <span class="who">{email}</span>
+            <form method="post" action="/logout"><button class="btn ghost small">"Log out"</button></form>
+            <a class="btn primary small" href="/app/">"Open terminal"</a>
+        }
+        .into_any(),
+        None => view! {
+            <a class="btn ghost small" href="/login">"Log in"</a>
+            <a class="btn primary small" href="/register">"Sign up free"</a>
+        }
+        .into_any(),
+    };
     view! {
         <nav>
             <div class="wrap">
@@ -194,8 +234,7 @@ fn Nav() -> impl IntoView {
                     <a href="#pricing">"Pricing"</a>
                     <a href="#faq">"FAQ"</a>
                 </div>
-                <a class="btn ghost small" href="/app/">"Log in"</a>
-                <a class="btn primary small" href="/app/">"Open terminal"</a>
+                {account}
             </div>
         </nav>
     }
@@ -214,8 +253,8 @@ fn Hero(stats: Option<LiveStats>) -> impl IntoView {
                     cross-exchange spreads — in one fast terminal."
                 </p>
                 <div class="cta">
-                    <a class="btn primary" href="/app/">"Open the terminal — free →"</a>
-                    <a class="btn ghost" href="#pricing">"See pricing"</a>
+                    <a class="btn primary" href="/register">"Start free →"</a>
+                    <a class="btn ghost" href="/app/">"Open the terminal"</a>
                 </div>
                 <div class="shot">
                     <img
@@ -341,7 +380,7 @@ fn Pricing() -> impl IntoView {
                             <p class="tagline">{plan.tagline}</p>
                             <div class="price"><b>{plan.price}</b>" "<span>{plan.period}</span></div>
                             <ul>{plan.features.iter().map(|f| view! { <li>{*f}</li> }).collect_view()}</ul>
-                            <a class=if plan.highlighted { "btn primary full" } else { "btn ghost full" } href="/app/">{plan.cta}</a>
+                            <a class=if plan.highlighted { "btn primary full" } else { "btn ghost full" } href="/register">{plan.cta}</a>
                         </div>
                     }).collect_view()}
                 </div>
@@ -385,6 +424,52 @@ fn Footer() -> impl IntoView {
     }
 }
 
+#[component]
+fn Auth(page: AuthPage, error: Option<String>, email: String) -> impl IntoView {
+    let register = page == AuthPage::Register;
+    view! {
+        <Nav user=None />
+        <main class="auth">
+            <div class="auth-card">
+                <a class="logo" href="/"><i></i>"tickstream"</a>
+                <h1>{if register { "Create your account" } else { "Welcome back" }}</h1>
+                <p class="sub">
+                    {if register { "Free forever on the major pairs. No card needed." } else { "Log in to open your terminal." }}
+                </p>
+                {error.map(|e| view! { <p class="form-error" role="alert">{e}</p> })}
+                <form method="post" action=if register { "/register" } else { "/login" }>
+                    <label>
+                        "Email"
+                        <input type="email" name="email" value=email required autocomplete="email" autofocus />
+                    </label>
+                    <label>
+                        "Password"
+                        <input
+                            type="password"
+                            name="password"
+                            required
+                            minlength=if register { "10" } else { "1" }
+                            maxlength="128"
+                            autocomplete=if register { "new-password" } else { "current-password" }
+                        />
+                    </label>
+                    {register.then(|| view! { <p class="hint">"At least 10 characters."</p> })}
+                    <button class="btn primary full" type="submit">
+                        {if register { "Create account" } else { "Log in" }}
+                    </button>
+                </form>
+                <p class="switch">
+                    {if register {
+                        view! { "Already have an account? " <a href="/login">"Log in"</a> }.into_any()
+                    } else {
+                        view! { "New to tickstream? " <a href="/register">"Create an account"</a> }.into_any()
+                    }}
+                </p>
+            </div>
+        </main>
+    }
+}
+
 /// 1234567 → "1,234,567"
 fn thousands(n: i64) -> String {
     let digits = n.abs().to_string();
@@ -403,6 +488,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn auth_pages() {
+        let html = render_auth(AuthPage::Register, Some("Bad <email>"), "a@b.co");
+        assert!(html.contains("Create your account") && html.contains("new-password"));
+        assert!(html.contains("Bad &lt;email&gt;")); // text is escaped, never raw HTML
+        assert!(html.contains(r#"value="a@b.co""#));
+        let html = render_auth(AuthPage::Login, None, "");
+        assert!(html.contains("current-password") && html.contains(r#"action="/login""#));
+    }
+
+    #[test]
     fn formats_thousands() {
         assert_eq!(thousands(1_234_567), "1,234,567");
         assert_eq!(thousands(12), "12");
@@ -410,19 +505,24 @@ mod tests {
 
     #[test]
     fn renders_the_whole_page() {
-        let html = render_home(None);
+        let html = render_home(None, None);
         assert!(html.starts_with("<!DOCTYPE html>"));
         assert!(html.contains("order flow"));
         assert!(html.contains("$19") && html.contains("Draft pricing"));
         assert!(html.contains("Can I cancel any time?"));
         assert!(!html.contains("trades in the last minute")); // no live band without numbers
 
-        let html = render_home(Some(LiveStats {
-            markets: 60,
-            trades_per_min: 4021,
-            large_today: 28,
-            btc: Some(47_851.6),
-        }));
+        assert!(html.contains("Sign up free")); // logged out
+        let html = render_home(
+            Some(LiveStats {
+                markets: 60,
+                trades_per_min: 4021,
+                large_today: 28,
+                btc: Some(47_851.6),
+            }),
+            Some("ann@example.com".into()),
+        );
+        assert!(html.contains("ann@example.com") && html.contains("Log out"));
         assert!(html.contains("4,021") && html.contains("$47,852"));
     }
 }

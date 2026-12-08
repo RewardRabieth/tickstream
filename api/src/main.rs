@@ -3,6 +3,8 @@
 //!
 //!   GET /                                              home page (server-rendered HTML)
 //!   GET /app/                                          the web app (files built by trunk)
+//!   GET/POST /register, /login · POST /logout          accounts (HTML forms)
+//!   GET /api/me                                        the logged-in user, or 401
 //!
 //!   GET /api/health
 //!   GET /api/markets                                   pairs + latest numbers
@@ -13,6 +15,7 @@
 //!   GET /api/large-trades?symbol=BTCUSDT
 //!   WS  /api/live?exchange=binance&symbol=BTCUSDT      new 1-second candles (both optional)
 
+mod auth;
 mod home;
 mod live;
 mod queries;
@@ -21,7 +24,7 @@ use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use sqlx::PgPool;
@@ -36,6 +39,8 @@ use tower_http::services::{ServeDir, ServeFile};
 struct AppState {
     pool: PgPool,
     feed: live::Feed,
+    /// Send the session cookie over https only. On in production (TICKSTREAM_SECURE_COOKIES=1).
+    secure_cookies: bool,
 }
 
 #[tokio::main]
@@ -47,7 +52,9 @@ async fn main() -> anyhow::Result<()> {
         std::env::var("TICKSTREAM_API_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".to_string());
 
     let pool = PgPool::connect(&db_url).await?;
+    auth::init(&pool).await?;
     let state = AppState {
+        secure_cookies: std::env::var("TICKSTREAM_SECURE_COOKIES").is_ok_and(|v| v == "1"),
         feed: live::start(pool.clone()),
         pool,
     };
@@ -60,6 +67,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/", get(home::page))
         .route("/static/home.css", get(home::css))
         .route("/static/terminal.jpg", get(home::screenshot))
+        .route("/register", get(auth::register_page).post(auth::register))
+        .route("/login", get(auth::login_page).post(auth::login))
+        .route("/logout", post(auth::logout))
+        .route("/api/me", get(auth::me))
         .nest_service("/app", web_app)
         .route("/api/health", get(|| async { "ok" }))
         .route("/api/markets", get(markets))

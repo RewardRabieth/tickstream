@@ -4,14 +4,18 @@
 use axum::extract::State;
 use axum::http::header;
 use axum::response::{Html, IntoResponse};
+use axum_extra::extract::CookieJar;
 use tickstream_site::LiveStats;
 
 use crate::AppState;
 
-pub async fn page(State(s): State<AppState>) -> impl IntoResponse {
+pub async fn page(State(s): State<AppState>, jar: CookieJar) -> impl IntoResponse {
     // If the database is busy or down, the page still works, just without the live numbers
     let stats = live_stats(&s.pool).await.ok();
-    Html(tickstream_site::render_home(stats))
+    let user = crate::auth::current_user(&s.pool, &jar)
+        .await
+        .map(|me| me.email);
+    Html(tickstream_site::render_home(stats, user))
 }
 
 async fn live_stats(pool: &sqlx::PgPool) -> sqlx::Result<LiveStats> {

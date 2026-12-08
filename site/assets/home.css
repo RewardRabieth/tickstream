@@ -162,3 +162,25 @@
     nav .btn.ghost { display: none; }
     .plans { grid-template-columns: 1fr; }
   }
+
+  /* ---- account pages ---- */
+  .who { color: var(--muted); font-size: 14px; margin-left: 8px; }
+  nav form { display: inline; }
+  nav button.btn { cursor: pointer; background: none; color: inherit; font: inherit; font-size: 14px; font-weight: 600; }
+  .auth { min-height: calc(100vh - 60px); display: grid; place-items: center; padding: 48px 24px;
+          background: radial-gradient(600px 300px at 50% 0%, rgba(139,124,255,.14), transparent 70%); }
+  .auth-card { width: 100%; max-width: 400px; background: var(--panel); border: 1px solid var(--border);
+               border-radius: 14px; padding: 36px; }
+  .auth-card h1 { font-size: 28px; margin: 24px 0 6px; letter-spacing: -.02em; }
+  .auth-card .sub { font-size: 15px; margin-bottom: 24px; }
+  .auth-card form { display: grid; gap: 16px; }
+  .auth-card label { display: grid; gap: 6px; font-size: 14px; color: var(--muted); }
+  .auth-card input { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 11px 12px;
+                     color: var(--text); font-size: 15px; outline: none; }
+  .auth-card input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(139,124,255,.2); }
+  .auth-card button { cursor: pointer; margin-top: 4px; font-family: inherit; }
+  .hint { color: var(--faint); font-size: 13px; margin-top: -8px; }
+  .form-error { background: rgba(240,80,110,.1); border: 1px solid rgba(240,80,110,.35); color: #ff8fa3;
+                border-radius: 8px; padding: 10px 12px; font-size: 14px; margin-bottom: 16px; }
+  .switch { margin-top: 20px; color: var(--muted); font-size: 14px; text-align: center; }
+  .switch a { color: var(--accent); }
